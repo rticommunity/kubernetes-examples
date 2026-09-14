@@ -1,5 +1,5 @@
 # Makefile for RTI Connext DDS Kubernetes Examples
-.PHONY: help install-dev-tools lint test test-basic test-advanced clean validate-yaml security-scan test-runtime-helpers test-kind-runtime
+.PHONY: help install-dev-tools lint test test-basic test-single clean validate-yaml security-scan test-runtime-helpers test-kind-runtime check-kind-case kind-create kind-delete kind-test
 
 # Default target
 .DEFAULT_GOAL := help
@@ -46,7 +46,7 @@ lint: ## Run YAML linting
 
 ##@ Testing
 
-test: test-basic test-advanced ## Run all tests
+test: test-kind-runtime ## Run all non-AWS runtime tests on Kind
 
 test-runtime-helpers: ## Run runtime test helper regression tests
 	@bash tests/test_runtime_test_helpers.sh
@@ -55,26 +55,17 @@ test-kind-runtime: kind-create ## Run all non-AWS runtime examples on Kind
 	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
 		./tests/run_integration_tests.sh kind pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem
 
-test-basic: ## Run basic tests (multicast, unicast, shared memory)
-	@echo "Running basic integration tests..."
-	@chmod +x tests/run_integration_tests.sh
-	@./tests/run_integration_tests.sh basic
+test-basic: test-kind-runtime ## Run all non-AWS runtime tests on Kind
 
-test-advanced: ## Run advanced tests (external gateways, load balancing)
-	@echo "Running advanced integration tests..."
-	@chmod +x tests/run_integration_tests.sh
-	@./tests/run_integration_tests.sh advanced
+check-kind-case:
+	@case "$(CASE)" in \
+		pod_to_pod_unicast_disc|pod_to_pod_multicast_disc|intra_pod_shmem) ;; \
+		*) echo "Error: CASE must be pod_to_pod_unicast_disc, pod_to_pod_multicast_disc, or intra_pod_shmem"; exit 1 ;; \
+	esac
 
-test-loadbalancer: ## Run load balancer tests
-	@echo "Running load balancer tests..."
-	@chmod +x tests/run_integration_tests.sh
-	@./tests/run_integration_tests.sh loadbalancer
-
-test-single: ## Run single test case (usage: make test-single CASE=pod_to_pod_unicast_disc)
-	@if [ -z "$(CASE)" ]; then echo "Error: CASE not specified. Usage: make test-single CASE=pod_to_pod_unicast_disc"; exit 1; fi
-	@echo "Testing single use case: $(CASE)"
-	@chmod +x tests/run_integration_tests.sh
-	@./tests/run_integration_tests.sh $(CASE)
+test-single: check-kind-case kind-create ## Run one non-AWS runtime case (usage: make test-single CASE=pod_to_pod_unicast_disc)
+	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+		./tests/run_integration_tests.sh kind "$(CASE)"
 
 ##@ Security
 
@@ -96,9 +87,7 @@ kind-delete: ## Delete local kind cluster
 	@echo "Deleting kind cluster..."
 	@kind delete cluster --name rti-test
 
-kind-test: kind-create ## Run tests on local kind cluster
-	@echo "Running tests on kind cluster..."
-	@$(MAKE) test-basic
+kind-test: test-kind-runtime ## Run non-AWS runtime tests on local kind cluster
 	@$(MAKE) kind-delete
 
 ##@ Deployment
