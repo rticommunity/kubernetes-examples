@@ -48,6 +48,8 @@ See the individual example READMEs for [multicast](pod_to_pod_multicast_disc/),
 ```
 
 The integration test script creates and removes its own dynamic test namespace.
+For the post-merge EKS NLB job, see the
+[AWS NLB runtime test setup](docs/aws-nlb-runtime-testing.md).
 
 ## License
 

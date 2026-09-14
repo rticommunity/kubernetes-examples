@@ -198,3 +198,7 @@ fi
 grep -Fq 'refs/heads/main' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'id-token: write' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'aws-actions/configure-aws-credentials' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+test -f "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
+grep -Fq 'id-token: write' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
+grep -Fq 'RTI_LICENSE' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
+grep -Fq 'rti-test-' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
