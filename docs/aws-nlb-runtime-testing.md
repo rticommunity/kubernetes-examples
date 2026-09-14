@@ -132,12 +132,10 @@ only when the name starts with `rti-test-`, and can perform namespaced actions
 only in namespaces with that prefix. Do not rely on the `ClusterRole` alone
 for this boundary.
 
-The current external gateway test constructs the namespace
-`rti-external-gateway-loadbalancer-<RUN_ID>-<ATTEMPT>`, rather than the
-`rti-test-` prefix used by the general runtime helper. Align that script with
-the prefix policy, or explicitly approve and authorize its current prefix,
-before enabling the EKS job. Otherwise the intended prefix restriction will
-correctly deny the job.
+The external gateway test constructs a unique namespace such as
+`rti-test-loadbalancer-<RUN_ID>-<ATTEMPT>`. The mode, run ID, and attempt keep
+parallel or retried runs distinct while retaining the `rti-test-` prefix
+required by the authorization boundary.
 
 ## NLB prerequisites and exposure
 

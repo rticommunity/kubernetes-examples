@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/tests/lib/runtime_test_helpers.sh"
 
 MODE="${1:-}"
-export RTI_TEST_NAMESPACE="rti-external-gateway-${MODE}-${GITHUB_RUN_ID:-$(date +%s)}-${GITHUB_RUN_ATTEMPT:-0}"
+export RTI_TEST_NAMESPACE="rti-test-${MODE}-${GITHUB_RUN_ID:-$(date +%s)}-${GITHUB_RUN_ATTEMPT:-0}"
 export RTI_TEST_RESULTS_DIR="${RTI_TEST_RESULTS_DIR:-$REPO_ROOT/tests/results/$RTI_TEST_NAMESPACE}"
 export RTI_TEST_RENDER_DIR="${RTI_TEST_RENDER_DIR:-$RTI_TEST_RESULTS_DIR/rendered}"
 

@@ -91,7 +91,9 @@ case "$1" in
         printf 'rollout:%s\n' "$3" >> "$FAKE_GATEWAY_TRACE"
         ;;
     create)
-        if [[ "$2" == "configmap" ]]; then
+        if [[ "$2" == "namespace" ]]; then
+            printf 'namespace:%s\n' "$3" >> "$FAKE_GATEWAY_TRACE"
+        elif [[ "$2" == "configmap" ]]; then
             printf 'configmap:%s:%s\n' "$3" "$4" >> "$FAKE_GATEWAY_TRACE"
         fi
         ;;
@@ -142,10 +144,14 @@ if ! env -u RTI_EXTERNAL_ADDRESS \
     RTI_LICENSE_FILE="$tmp_dir/rti_license.dat" \
     RTI_TEST_RESULTS_DIR="$gateway_results" \
     RTI_TEST_RENDER_DIR="$gateway_render_dir" \
+    GITHUB_RUN_ID="12345" \
+    GITHUB_RUN_ATTEMPT="2" \
     bash "$REPO_ROOT/tests/run_external_gateway_test.sh" loadbalancer; then
     echo "loadbalancer mode must discover its endpoint without RTI_EXTERNAL_ADDRESS" >&2
     exit 1
 fi
+
+grep -Fx 'namespace:rti-test-loadbalancer-12345-2' "$gateway_trace"
 
 rendered_gateway_dir="$gateway_render_dir/loadbalancer"
 cmp "$REPO_ROOT/external_to_pod_lb_gw/USER_ROUTING_SERVICE.xml" \
