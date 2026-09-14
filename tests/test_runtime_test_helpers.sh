@@ -43,6 +43,26 @@ XML
 render_external_participant "$tmp_dir/participant.xml" "$tmp_dir/rendered/participant.xml" "nlb.example.test" "7400"
 grep -Fx '<element>udpv4_wan://nlb.example.test:7400</element>' "$tmp_dir/rendered/participant.xml"
 
+render_external_participant \
+    "$REPO_ROOT/external_to_pod_gw/rwt_participant.xml" \
+    "$tmp_dir/rendered/nodeport.xml" \
+    "127.0.0.1" \
+    "30395"
+grep -Fq 'udpv4_wan://127.0.0.1:30395' "$tmp_dir/rendered/nodeport.xml"
+grep -Fq '<qos_library name="RWT_Demo">' "$tmp_dir/rendered/nodeport.xml"
+grep -Fq '<qos_profile name="RWT_Profile">' "$tmp_dir/rendered/nodeport.xml"
+grep -Fq '<mask>UDPv4_WAN</mask>' "$tmp_dir/rendered/nodeport.xml"
+
+render_external_participant \
+    "$REPO_ROOT/external_to_pod_lb_gw/rwt_participant.xml" \
+    "$tmp_dir/rendered/loadbalancer.xml" \
+    "nlb.example.test" \
+    "7400"
+grep -Fq 'udpv4_wan://nlb.example.test:7400' "$tmp_dir/rendered/loadbalancer.xml"
+grep -Fq '<qos_library name="RWT_Demo">' "$tmp_dir/rendered/loadbalancer.xml"
+grep -Fq '<qos_profile name="RWT_Profile">' "$tmp_dir/rendered/loadbalancer.xml"
+grep -Fq '<mask>UDPv4_WAN</mask>' "$tmp_dir/rendered/loadbalancer.xml"
+
 cat > "$tmp_dir/no-peer.xml" <<'XML'
 <element>udpv4_lan://127.0.0.1:7400</element>
 XML
