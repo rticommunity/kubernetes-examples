@@ -12,7 +12,10 @@ export RTI_TEST_RENDER_DIR="${RTI_TEST_RENDER_DIR:-$RTI_TEST_RESULTS_DIR/rendere
 
 readonly WORKLOAD_TIMEOUT="300s"
 readonly LOAD_BALANCER_TIMEOUT_SECONDS=900
+readonly PUBLISHER_CONTAINER_NAME="rti-dds-ping-${GITHUB_RUN_ID:-$(date +%s)}-${GITHUB_RUN_ATTEMPT:-0}"
 namespace_created=false
+publisher_pid=""
+publisher_log=""
 
 log_info() {
     printf '[INFO] %s\n' "$*"
@@ -34,14 +37,24 @@ USAGE
 
 cleanup() {
     local exit_status=$?
+    local cleanup_status=0
 
+    if ! stop_and_reap_external_publisher; then
+        cleanup_status=1
+    fi
     if [[ -n "${RTI_TEST_RESULTS_DIR:-}" && -n "${RTI_TEST_NAMESPACE:-}" ]]; then
         collect_diagnostics "$MODE" || true
     fi
     if [[ "$namespace_created" == true ]]; then
-        kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s >/dev/null 2>&1 || true
+        if ! kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s; then
+            log_error "Failed to delete test namespace: $RTI_TEST_NAMESPACE"
+            cleanup_status=1
+        fi
     fi
-    exit "$exit_status"
+    if [[ "$exit_status" -ne 0 ]]; then
+        exit "$exit_status"
+    fi
+    exit "$cleanup_status"
 }
 trap cleanup EXIT
 
@@ -194,31 +207,69 @@ wait_for_load_balancer() {
     return 1
 }
 
-run_external_publisher() {
+start_external_publisher() {
     local rendered_participant_xml="$RTI_TEST_RENDER_DIR/$MODE/rwt_participant.xml"
+    local diagnostics_dir="$RTI_TEST_RESULTS_DIR/$MODE"
 
-    docker run --rm --network host \
+    mkdir -p "$diagnostics_dir"
+    publisher_log="$diagnostics_dir/external-publisher.log"
+    docker run --rm --name "$PUBLISHER_CONTAINER_NAME" --network host \
         -v "$rendered_participant_xml:/config/rwt_participant.xml:ro" \
+        -v "$RTI_LICENSE_FILE:/opt/rti.com/rti_connext_dds-7.7.0/rti_license.dat:ro" \
         rticom/dds-ping:7.7.0 \
         -qosFile /config/rwt_participant.xml \
         -qosProfile RWT_Demo::RWT_Profile \
-        -publisher -domainId 100
+        -publisher -domainId 100 > "$publisher_log" 2>&1 &
+    publisher_pid=$!
+
+    sleep 1
+    if ! kill -0 "$publisher_pid" 2>/dev/null; then
+        if wait "$publisher_pid"; then
+            log_error "External publisher exited during startup"
+        else
+            log_error "External publisher failed during startup"
+        fi
+        publisher_pid=""
+        return 1
+    fi
+}
+
+stop_and_reap_external_publisher() {
+    local pid="$publisher_pid"
+    local publisher_status=0
+
+    [[ -n "$pid" ]] || return 0
+    publisher_pid=""
+
+    if kill -0 "$pid" 2>/dev/null; then
+        if ! docker stop "$PUBLISHER_CONTAINER_NAME" >> "$publisher_log" 2>&1; then
+            log_error "Failed to stop external publisher container: $PUBLISHER_CONTAINER_NAME"
+            publisher_status=1
+        fi
+    fi
+    if ! wait "$pid"; then
+        log_error "External publisher exited with a nonzero status"
+        publisher_status=1
+    fi
+
+    return "$publisher_status"
 }
 
 require_subscriber_data_flow() {
     local deadline=$(( $(date +%s) + 60 ))
     local subscriber_pod
-    local subscriber_logs
 
     while [[ "$(date +%s)" -lt "$deadline" ]]; do
         subscriber_pod="$(kubectl get pods -n "$RTI_TEST_NAMESPACE" -l app=rtiddsping-sub \
             -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-        if [[ -n "$subscriber_pod" ]] &&
-            subscriber_logs="$(kubectl logs "$subscriber_pod" -n "$RTI_TEST_NAMESPACE" \
-                -c rtiddsping-sub --tail=200 2>&1)" &&
-            subscriber_log_has_data "$subscriber_logs"; then
-            log_info "Verified data flow in $subscriber_pod/rtiddsping-sub"
-            return 0
+        if [[ -n "$subscriber_pod" ]]; then
+            if require_log_match "$subscriber_pod" "rtiddsping-sub" \
+                '(Received sample|samples received|Samples received|Latency:|issue received)' \
+                "$(( deadline - $(date +%s) ))"; then
+                log_info "Verified data flow in $subscriber_pod/rtiddsping-sub"
+                return 0
+            fi
+            return 1
         fi
         sleep 5
     done
@@ -263,7 +314,7 @@ main() {
         render_endpoint_dependent_manifests
         apply_gateway_resources
     fi
-    run_external_publisher
+    start_external_publisher
     require_subscriber_data_flow
 }
 

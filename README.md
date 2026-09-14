@@ -39,16 +39,18 @@ See the individual example READMEs for [multicast](pod_to_pod_multicast_disc/),
 
 ## Running integration tests
 
+Set `RTI_LICENSE_FILE` to a valid local RTI license. The full local Kind suite
+runs unicast, multicast, shared-memory, and NodePort gateway checks:
+
 ```bash
-./tests/run_integration_tests.sh basic
-./tests/run_integration_tests.sh multicast
-./tests/run_integration_tests.sh advanced
-./tests/run_integration_tests.sh loadbalancer
-./tests/run_integration_tests.sh all
+RTI_LICENSE_FILE=/path/to/rti_license.dat make test
+RTI_LICENSE_FILE=/path/to/rti_license.dat make test-single CASE=pod_to_pod_unicast_disc
+RTI_LICENSE_FILE=/path/to/rti_license.dat ./tests/run_external_gateway_test.sh nodeport
 ```
 
-The integration test script creates and removes its own dynamic test namespace.
-For the post-merge EKS NLB job, see the
+The runners create and remove their own dynamic test namespaces. The
+LoadBalancer gateway test requires an AWS NLB-capable non-production cluster;
+for its setup and invocation, see the
 [AWS NLB runtime test setup](docs/aws-nlb-runtime-testing.md).
 
 ## License

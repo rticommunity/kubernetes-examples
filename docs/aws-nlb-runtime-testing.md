@@ -87,9 +87,12 @@ aws eks create-access-entry \
   --type STANDARD
 ```
 
-Apply a `ClusterRole` and binding for the workflow. It permits namespace
-creation/deletion and the ordinary workload, Service, ConfigMap, Pod log,
-Event, and Endpoint actions required by the runtime scripts.
+Apply the following `ClusterRole`, binding, and admission policy for the
+workflow. The role grants the actions required by the runtime scripts. Native
+Kubernetes RBAC cannot prefix-restrict namespace names: `resourceNames`
+matches exact names only. The `ValidatingAdmissionPolicy` and its binding
+enforce the `rti-test-` write boundary for requests from the
+`rti-runtime-tests` group.
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -122,15 +125,60 @@ subjects:
   - kind: Group
     name: rti-runtime-tests
     apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: rti-runtime-tests-namespace-boundary
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["namespaces"]
+        scope: "Cluster"
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "PATCH", "DELETE"]
+        resources: ["configmaps", "services", "pods", "events", "endpoints"]
+        scope: "Namespaced"
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "PATCH", "DELETE"]
+        resources: ["deployments", "statefulsets"]
+        scope: "Namespaced"
+  matchConditions:
+    - name: rti-runtime-tests-group
+      expression: "'rti-runtime-tests' in request.userInfo.groups"
+  validations:
+    - expression: >-
+        request.resource.resource == 'namespaces'
+        ? (request.operation == 'CREATE'
+          ? object.metadata.name.startsWith('rti-test-')
+          : request.name.startsWith('rti-test-'))
+        : request.namespace.startsWith('rti-test-')
+      message: >-
+        rti-runtime-tests may create or delete only rti-test-* namespaces and
+        may write namespaced test resources only in rti-test-* namespaces.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: rti-runtime-tests-namespace-boundary
+spec:
+  policyName: rti-runtime-tests-namespace-boundary
+  validationActions: [Deny]
 ```
 
-Native Kubernetes RBAC has no namespace-prefix selector: `resourceNames`
-matches exact names and cannot match `rti-test-`. Pair this binding with the
-cluster's authorization webhook (or equivalent admission and authorization
-control) so the `rti-runtime-tests` group can create and delete namespaces
-only when the name starts with `rti-test-`, and can perform namespaced actions
-only in namespaces with that prefix. Do not rely on the `ClusterRole` alone
-for this boundary.
+The policy applies only to write operations. If RBAC grants them, `list` and
+`watch` may remain broad because native RBAC cannot limit those reads by a
+namespace-name prefix. Use a dedicated test cluster when that read exposure is
+unacceptable. Do not rely on the `ClusterRole` alone for isolation, and ensure
+the workflow group has no additional RBAC bindings that bypass this policy's
+intended boundary.
 
 The external gateway test constructs a unique namespace such as
 `rti-test-loadbalancer-<RUN_ID>-<ATTEMPT>`. The mode, run ID, and attempt keep
@@ -176,6 +224,8 @@ gh run watch <RUN_ID> --exit-status
 
 If cleanup is interrupted, first identify the namespace and its Service, then
 delete the namespace. Substitute only the namespace reported by the workflow.
+Before deletion, the runner captures the Service YAML (including annotations
+and LoadBalancer hostname) and namespace Events in the workflow artifact.
 
 ```bash
 kubectl get namespace
@@ -184,13 +234,44 @@ kubectl delete namespace '<TEST_NAMESPACE>' --wait=false
 kubectl get namespace '<TEST_NAMESPACE>' --watch
 ```
 
-After the namespace is gone, verify that the NLB has been reconciled away.
-If it remains, use the Service annotations and controller events to identify
-the NLB; delete it manually only after confirming it belongs to the failed
-test:
+After the namespace is gone, download the artifact from the failed run rather
+than querying namespace Events that were deleted with the namespace. Locate
+the saved Service annotations, Events, and NLB hostname or identifier:
 
 ```bash
-kubectl get events -n '<TEST_NAMESPACE>' --sort-by=.lastTimestamp
+gh run download <RUN_ID> -n eks-nlb-runtime-results -D runtime-results-<RUN_ID>
+find runtime-results-<RUN_ID> -name rti-routingservice.yaml -o -name events.txt
+SERVICE_ARTIFACT="$(find runtime-results-<RUN_ID> -name rti-routingservice.yaml -print -quit)"
+EVENTS_ARTIFACT="$(find runtime-results-<RUN_ID> -name events.txt -print -quit)"
+grep -E 'hostname:|load-balancer|targetgroup|LoadBalancer' \
+  "$SERVICE_ARTIFACT" "$EVENTS_ARTIFACT"
+```
+
+Use the stored NLB DNS hostname to locate a remaining load balancer:
+
+```bash
+aws elbv2 describe-load-balancers \
+  --region '<AWS_REGION>' \
+  --query "LoadBalancers[?DNSName=='<NLB_HOSTNAME>'].[LoadBalancerArn,DNSName,State.Code]" \
+  --output table
+```
+
+If the hostname is unavailable, locate the NLB with the Kubernetes Service
+tag recorded by the controller:
+
+```bash
+aws resourcegroupstaggingapi get-resources \
+  --region '<AWS_REGION>' \
+  --resource-type-filters elasticloadbalancing:loadbalancer \
+  --tag-filters Key=kubernetes.io/service-name,Values='<TEST_NAMESPACE>/rti-routingservice' \
+  --query 'ResourceTagMappingList[].ResourceARN' \
+  --output text
+```
+
+Delete an NLB manually only after confirming one of those stored identifiers
+belongs to the failed test:
+
+```bash
 aws elbv2 delete-load-balancer \
   --region '<AWS_REGION>' \
   --load-balancer-arn '<NLB_ARN>'

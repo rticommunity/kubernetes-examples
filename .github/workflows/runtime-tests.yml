@@ -23,11 +23,14 @@ jobs:
         run: |
           test -n "$RTI_LICENSE_BASE64"
           printf '%s' "$RTI_LICENSE_BASE64" | base64 --decode > rti_license.dat
-      - name: Run Kind examples
+      - name: Run Kind integration examples
         run: |
           RTI_LICENSE_FILE="$GITHUB_WORKSPACE/rti_license.dat" \
             ./tests/run_integration_tests.sh kind \
               pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem
+      - name: Run Kind NodePort gateway
+        if: always()
+        run: |
           RTI_LICENSE_FILE="$GITHUB_WORKSPACE/rti_license.dat" \
             ./tests/run_external_gateway_test.sh nodeport
       - name: Upload Kind runtime results

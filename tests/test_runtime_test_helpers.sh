@@ -4,7 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/tests/lib/runtime_test_helpers.sh"
 
-tmp_dir="$(mktemp -d)"
+tmp_dir="$REPO_ROOT/tests/results/runtime-test-helper-test-$$"
+mkdir -p "$tmp_dir"
 trap 'rm -rf "$tmp_dir"' EXIT
 export RTI_TEST_NAMESPACE="rti-test-unit"
 export RTI_TEST_RENDER_DIR="$tmp_dir/rendered"
@@ -120,11 +121,32 @@ case "$1" in
             printf 'load-balancer-hostname\n' >> "$FAKE_GATEWAY_TRACE"
             printf 'nlb.example.test'
         elif [[ "$2" == "pods" ]]; then
+            printf 'subscriber-log-poll\n' >> "$FAKE_GATEWAY_TRACE"
             printf 'subscriber-pod'
         fi
         ;;
     logs)
-        printf 'Received sample\n'
+        printf 'subscriber-log-read\n' >> "$FAKE_GATEWAY_TRACE"
+        log_reads=0
+        if [[ -f "$FAKE_GATEWAY_LOG_CALLS" ]]; then
+            log_reads="$(cat "$FAKE_GATEWAY_LOG_CALLS")"
+        fi
+        log_reads=$(( log_reads + 1 ))
+        printf '%s\n' "$log_reads" > "$FAKE_GATEWAY_LOG_CALLS"
+        if [[ "$log_reads" -le "${FAKE_GATEWAY_LOGS_BEFORE_DATA:-0}" ]]; then
+            printf 'starting\n'
+        else
+            printf 'Received sample\n'
+        fi
+        ;;
+    delete)
+        if [[ "$2" == "namespace" ]]; then
+            printf 'delete-namespace:%s\n' "$3" >> "$FAKE_GATEWAY_TRACE"
+            if [[ "${FAKE_DELETE_NAMESPACE_FAIL:-0}" == "1" ]]; then
+                printf 'namespace deletion failed\n' >&2
+                exit 1
+            fi
+        fi
         ;;
 esac
 SH
@@ -134,19 +156,47 @@ cat > "$gateway_test_bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf 'docker:%s\n' "$*" >> "$FAKE_GATEWAY_TRACE"
+case "$1" in
+    run)
+        printf 'docker-start:%s\n' "$*" >> "$FAKE_GATEWAY_TRACE"
+        if [[ "${FAKE_DOCKER_START_FAILURE:-0}" == "1" ]]; then
+            exit 1
+        fi
+        if [[ "${FAKE_DOCKER_EXIT_FAILURE:-0}" == "1" ]]; then
+            exit 1
+        fi
+        printf '%s\n' "$$" > "$FAKE_GATEWAY_DOCKER_PID"
+        printf 'fake publisher stdout\n'
+        printf 'fake publisher stderr\n' >&2
+        trap 'printf "docker-stopped\n" >> "$FAKE_GATEWAY_TRACE"; exit "${FAKE_DOCKER_STOP_EXIT_STATUS:-0}"' TERM INT
+        while true; do
+            sleep 1
+        done
+        ;;
+    stop)
+        printf 'docker-stop:%s\n' "$2" >> "$FAKE_GATEWAY_TRACE"
+        kill -TERM "$(cat "$FAKE_GATEWAY_DOCKER_PID")"
+        ;;
+esac
 SH
 chmod +x "$gateway_test_bin/docker"
 
-if ! env -u RTI_EXTERNAL_ADDRESS \
-    PATH="$gateway_test_bin:$PATH" \
-    FAKE_GATEWAY_TRACE="$gateway_trace" \
-    RTI_LICENSE_FILE="$tmp_dir/rti_license.dat" \
-    RTI_TEST_RESULTS_DIR="$gateway_results" \
-    RTI_TEST_RENDER_DIR="$gateway_render_dir" \
-    GITHUB_RUN_ID="12345" \
-    GITHUB_RUN_ATTEMPT="2" \
-    bash "$REPO_ROOT/tests/run_external_gateway_test.sh" loadbalancer; then
+run_gateway_test() {
+    env -u RTI_EXTERNAL_ADDRESS \
+        PATH="$gateway_test_bin:$PATH" \
+        FAKE_GATEWAY_TRACE="$gateway_trace" \
+        FAKE_GATEWAY_DOCKER_PID="$tmp_dir/gateway-docker.pid" \
+        FAKE_GATEWAY_LOG_CALLS="$tmp_dir/gateway-log-calls" \
+        RTI_LICENSE_FILE="$tmp_dir/rti_license.dat" \
+        RTI_TEST_RESULTS_DIR="$gateway_results" \
+        RTI_TEST_RENDER_DIR="$gateway_render_dir" \
+        GITHUB_RUN_ID="12345" \
+        GITHUB_RUN_ATTEMPT="2" \
+        "$@" \
+        bash "$REPO_ROOT/tests/run_external_gateway_test.sh" loadbalancer
+}
+
+if ! run_gateway_test FAKE_GATEWAY_LOGS_BEFORE_DATA=1; then
     echo "loadbalancer mode must discover its endpoint without RTI_EXTERNAL_ADDRESS" >&2
     exit 1
 fi
@@ -160,17 +210,143 @@ grep -Fq 'udpv4_wan://nlb.example.test:7400' "$rendered_gateway_dir/rwt_particip
 grep -Fq 'value: "nlb.example.test"' "$rendered_gateway_dir/rtiroutingservice.yaml"
 grep -Fq "configmap:routingservice-rwt:--from-file=USER_ROUTING_SERVICE.xml=$rendered_gateway_dir/USER_ROUTING_SERVICE.xml" \
     "$gateway_trace"
+grep -Fq "docker-start:run --rm --name rti-dds-ping-12345-2 --network host -v $rendered_gateway_dir/rwt_participant.xml:/config/rwt_participant.xml:ro -v $tmp_dir/rti_license.dat:/opt/rti.com/rti_connext_dds-7.7.0/rti_license.dat:ro rticom/dds-ping:7.7.0 -qosFile /config/rwt_participant.xml -qosProfile RWT_Demo::RWT_Profile -publisher -domainId 100" \
+    "$gateway_trace"
+grep -Fx 'subscriber-log-read' "$gateway_trace"
+if [[ "$(grep -c '^subscriber-log-read$' "$gateway_trace")" -lt 2 ]]; then
+    echo "gateway runner did not poll subscriber logs before data arrived" >&2
+    exit 1
+fi
+grep -Fx 'docker-stop:rti-dds-ping-12345-2' "$gateway_trace"
+grep -Fx 'docker-stopped' "$gateway_trace"
+if kill -0 "$(cat "$tmp_dir/gateway-docker.pid")" 2>/dev/null; then
+    echo "gateway runner did not reap the external publisher" >&2
+    exit 1
+fi
+test -f "$gateway_results/loadbalancer/external-publisher.log"
+grep -Fx 'fake publisher stdout' "$gateway_results/loadbalancer/external-publisher.log"
+grep -Fx 'fake publisher stderr' "$gateway_results/loadbalancer/external-publisher.log"
 
-service_apply_line="$(grep -nF "apply:$rendered_gateway_dir/rtiroutingservice_loadbalancer.yaml" "$gateway_trace" | cut -d: -f1)"
-hostname_line="$(grep -nF 'load-balancer-hostname' "$gateway_trace" | cut -d: -f1)"
-public_ip_line="$(grep -nF 'set-public-ip:nlb.example.test' "$gateway_trace" | cut -d: -f1)"
-routing_configmap_line="$(grep -nF 'configmap:routingservice-rwt:' "$gateway_trace" | cut -d: -f1)"
+service_apply_line="$(grep -nF "apply:$rendered_gateway_dir/rtiroutingservice_loadbalancer.yaml" "$gateway_trace" | head -1 | cut -d: -f1)"
+hostname_line="$(grep -nF 'load-balancer-hostname' "$gateway_trace" | head -1 | cut -d: -f1)"
+public_ip_line="$(grep -nF 'set-public-ip:nlb.example.test' "$gateway_trace" | head -1 | cut -d: -f1)"
+routing_configmap_line="$(grep -nF 'configmap:routingservice-rwt:' "$gateway_trace" | head -1 | cut -d: -f1)"
 
 if [[ -z "$service_apply_line" || -z "$hostname_line" || -z "$public_ip_line" || -z "$routing_configmap_line" ]] ||
     (( service_apply_line >= hostname_line || hostname_line >= public_ip_line || public_ip_line >= routing_configmap_line )); then
     echo "loadbalancer mode did not apply, discover, and render in endpoint dependency order" >&2
     exit 1
 fi
+
+: > "$gateway_trace"
+if run_gateway_test FAKE_DOCKER_START_FAILURE=1; then
+    echo "gateway runner accepted a publisher startup failure" >&2
+    exit 1
+fi
+
+: > "$gateway_trace"
+if run_gateway_test FAKE_DOCKER_STOP_EXIT_STATUS=1; then
+    echo "gateway runner accepted a nonzero publisher exit" >&2
+    exit 1
+fi
+
+: > "$gateway_trace"
+if run_gateway_test FAKE_DELETE_NAMESPACE_FAIL=1; then
+    echo "gateway runner accepted a namespace deletion failure after successful work" >&2
+    exit 1
+fi
+grep -Fx 'delete-namespace:rti-test-loadbalancer-12345-2' "$gateway_trace"
+
+: > "$gateway_trace"
+if run_gateway_test FAKE_DOCKER_START_FAILURE=1 FAKE_DELETE_NAMESPACE_FAIL=1; then
+    echo "gateway runner accepted a test failure when namespace cleanup also failed" >&2
+    exit 1
+fi
+grep -Fx 'delete-namespace:rti-test-loadbalancer-12345-2' "$gateway_trace"
+
+integration_test_bin="$tmp_dir/integration-bin"
+integration_trace="$tmp_dir/integration-trace.txt"
+integration_results="$tmp_dir/integration-results"
+integration_render_dir="$integration_results/rendered"
+mkdir -p "$integration_test_bin"
+touch "$integration_trace"
+
+cat > "$integration_test_bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "$1" in
+    apply)
+        printf 'apply:%s\n' "$3" >> "$FAKE_INTEGRATION_TRACE"
+        if [[ "${FAKE_APPLY_FAIL:-0}" == "1" ]]; then
+            printf 'application failed\n' >&2
+            exit 1
+        fi
+        ;;
+    rollout)
+        printf 'rollout:%s\n' "$3" >> "$FAKE_INTEGRATION_TRACE"
+        ;;
+    create)
+        printf 'create:%s\n' "$2" >> "$FAKE_INTEGRATION_TRACE"
+        ;;
+    get)
+        if [[ "$2" == "pods" ]]; then
+            printf 'subscriber-pod'
+        fi
+        ;;
+    logs)
+        printf 'subscriber-log-read\n' >> "$FAKE_INTEGRATION_TRACE"
+        printf 'Received sample\n'
+        ;;
+    delete)
+        if [[ "$2" == "namespace" ]]; then
+            printf 'delete-namespace:%s\n' "$3" >> "$FAKE_INTEGRATION_TRACE"
+            if [[ "${FAKE_DELETE_NAMESPACE_FAIL:-0}" == "1" ]]; then
+                printf 'namespace deletion failed\n' >&2
+                exit 1
+            fi
+        fi
+        ;;
+esac
+SH
+chmod +x "$integration_test_bin/kubectl"
+
+run_integration_test() {
+    env PATH="$integration_test_bin:$PATH" \
+        FAKE_INTEGRATION_TRACE="$integration_trace" \
+        RTI_LICENSE_FILE="$tmp_dir/rti_license.dat" \
+        RTI_TEST_RESULTS_DIR="$integration_results" \
+        RTI_TEST_RENDER_DIR="$integration_render_dir" \
+        GITHUB_RUN_ID="67890" \
+        GITHUB_RUN_ATTEMPT="3" \
+        "$@" \
+        bash "$REPO_ROOT/tests/run_integration_tests.sh" kind intra_pod_shmem
+}
+
+integration_output="$tmp_dir/integration-output.txt"
+if ! run_integration_test > "$integration_output" 2>&1; then
+    cat "$integration_output" >&2
+    echo "integration runner must complete the supported shared-memory case" >&2
+    exit 1
+fi
+if grep -Fq "awk: can't open file" "$integration_output"; then
+    cat "$integration_output" >&2
+    echo "integration runner must not pass unmatched manifest globs to awk" >&2
+    exit 1
+fi
+
+if run_integration_test FAKE_DELETE_NAMESPACE_FAIL=1; then
+    echo "integration runner accepted a namespace deletion failure after successful work" >&2
+    exit 1
+fi
+grep -Fx 'delete-namespace:rti-test-67890-3' "$integration_trace"
+
+: > "$integration_trace"
+if run_integration_test FAKE_APPLY_FAIL=1 FAKE_DELETE_NAMESPACE_FAIL=1; then
+    echo "integration runner accepted a test failure when namespace cleanup also failed" >&2
+    exit 1
+fi
+grep -Fx 'delete-namespace:rti-test-67890-3' "$integration_trace"
 
 for accepted_log in \
     $'starting\nReceived sample\n' \
@@ -201,10 +377,39 @@ if grep -Fq 'integration-tests:' "$REPO_ROOT/.github/workflows/ci.yml"; then
     echo "static CI must not retain the runtime integration job" >&2
     exit 1
 fi
+grep -Fq 'security-events: write' "$REPO_ROOT/.github/workflows/ci.yml"
 grep -Fq 'refs/heads/main' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'id-token: write' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'aws-actions/configure-aws-credentials' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+grep -Fq -- '- name: Run Kind integration examples' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+grep -A 2 -F -- '- name: Run Kind NodePort gateway' \
+    "$REPO_ROOT/.github/workflows/runtime-tests.yml" | grep -Fq 'if: always()'
 test -f "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
 grep -Fq 'id-token: write' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
 grep -Fq 'RTI_LICENSE' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
 grep -Fq 'rti-test-' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
+grep -Fq 'ValidatingAdmissionPolicyBinding' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
+grep -Fq 'Kubernetes RBAC cannot prefix-restrict namespace names' \
+    "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
+if grep -Fq 'authorization webhook' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"; then
+    echo "AWS NLB documentation must specify the admission policy rather than an unspecified webhook" >&2
+    exit 1
+fi
+grep -Fq 'RTI_LICENSE_FILE=/path/to/rti_license.dat make test' "$REPO_ROOT/README.md"
+grep -Fq 'RTI_LICENSE_FILE=/path/to/rti_license.dat ./tests/run_external_gateway_test.sh nodeport' \
+    "$REPO_ROOT/README.md"
+
+make -n test > "$tmp_dir/make-test.txt"
+grep -Fq './tests/run_integration_tests.sh kind pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem' \
+    "$tmp_dir/make-test.txt"
+grep -Fq './tests/run_external_gateway_test.sh nodeport' "$tmp_dir/make-test.txt"
+make -n test-kind-runtime > "$tmp_dir/make-test-kind-runtime.txt"
+grep -Fq './tests/run_external_gateway_test.sh nodeport' "$tmp_dir/make-test-kind-runtime.txt"
+make -n test-advanced > "$tmp_dir/make-test-advanced.txt"
+grep -Fq './tests/run_integration_tests.sh kind intra_pod_shmem' "$tmp_dir/make-test-advanced.txt"
+grep -Fq './tests/run_external_gateway_test.sh nodeport' "$tmp_dir/make-test-advanced.txt"
+make -n kind-test > "$tmp_dir/make-kind-test.txt"
+grep -Fq 'kind delete cluster --name rti-test' "$tmp_dir/make-kind-test.txt"
+make -n test-single CASE=pod_to_pod_unicast_disc > "$tmp_dir/make-test-single.txt"
+grep -Fq './tests/run_integration_tests.sh kind "pod_to_pod_unicast_disc"' \
+    "$tmp_dir/make-test-single.txt"

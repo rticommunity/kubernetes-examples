@@ -33,12 +33,19 @@ USAGE
 
 cleanup() {
     local exit_status=$?
+    local cleanup_status=0
 
     if [[ "$namespace_created" == true ]]; then
-        kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s >/dev/null 2>&1 || true
+        if ! kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s; then
+            log_error "Failed to delete test namespace: $RTI_TEST_NAMESPACE"
+            cleanup_status=1
+        fi
     fi
     rm -rf "$RTI_TEST_RENDER_DIR"
-    exit "$exit_status"
+    if [[ "$exit_status" -ne 0 ]]; then
+        exit "$exit_status"
+    fi
+    exit "$cleanup_status"
 }
 trap cleanup EXIT
 
@@ -225,9 +232,14 @@ require_subscriber_data_flow() {
 rendered_workload_exists() {
     local case_name="$1"
     local workload="$2"
+    local manifests
 
-    workload_references "$RTI_TEST_RENDER_DIR/$case_name"/*.yaml \
-        "$RTI_TEST_RENDER_DIR/$case_name"/*.yml | grep -Fxq "$workload"
+    shopt -s nullglob
+    manifests=("$RTI_TEST_RENDER_DIR/$case_name"/*.yaml "$RTI_TEST_RENDER_DIR/$case_name"/*.yml)
+    shopt -u nullglob
+    [[ "${#manifests[@]}" -gt 0 ]] || return 1
+
+    workload_references "${manifests[@]}" | grep -Fxq "$workload"
 }
 
 verify_case_data_flow() {

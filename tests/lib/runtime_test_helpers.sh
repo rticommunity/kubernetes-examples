@@ -133,6 +133,8 @@ collect_diagnostics() {
     mkdir -p "$diagnostics_dir" || return 1
     kubectl get pods -n "$RTI_TEST_NAMESPACE" -o wide > "$diagnostics_dir/pods.txt" 2>&1 || true
     kubectl get services -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/services.txt" 2>&1 || true
+    kubectl get service rti-routingservice -n "$RTI_TEST_NAMESPACE" -o yaml \
+        > "$diagnostics_dir/rti-routingservice.yaml" 2>&1 || true
     kubectl get endpoints -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/endpoints.txt" 2>&1 || true
     kubectl get events -n "$RTI_TEST_NAMESPACE" --sort-by=.lastTimestamp > "$diagnostics_dir/events.txt" 2>&1 || true
 
@@ -148,15 +150,24 @@ require_log_match() {
     local pod="$1"
     local container="$2"
     local pattern="$3"
+    local timeout_seconds="${4:-0}"
     local logs
     local case_name="${RTI_TEST_CASE:-runtime-log-match}"
+    local deadline
 
-    if ! logs=$(kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" -c "$container" 2>&1); then
-        collect_diagnostics "$case_name"
-        return 1
-    fi
-    if ! printf '%s\n' "$logs" | grep -Eq "$pattern"; then
-        collect_diagnostics "$case_name"
-        return 1
-    fi
+    deadline=$(( $(date +%s) + timeout_seconds ))
+
+    while true; do
+        if logs=$(kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" -c "$container" --tail=200 2>&1) &&
+            printf '%s\n' "$logs" | grep -Eq "$pattern"; then
+            return 0
+        fi
+
+        if [[ "$timeout_seconds" -eq 0 || "$(date +%s)" -ge "$deadline" ]]; then
+            echo "Log match not found for $pod/$container: $pattern" >&2
+            collect_diagnostics "$case_name"
+            return 1
+        fi
+        sleep 5
+    done
 }

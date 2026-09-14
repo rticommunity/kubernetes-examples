@@ -1,5 +1,5 @@
 # Makefile for RTI Connext DDS Kubernetes Examples
-.PHONY: help install-dev-tools lint test test-basic test-single clean validate-yaml security-scan test-runtime-helpers test-kind-runtime check-kind-case kind-create kind-delete kind-test
+.PHONY: help install-dev-tools lint test test-basic test-advanced test-single clean validate-yaml security-scan test-runtime-helpers test-kind-runtime check-kind-case kind-create kind-delete kind-test
 
 # Default target
 .DEFAULT_GOAL := help
@@ -54,8 +54,16 @@ test-runtime-helpers: ## Run runtime test helper regression tests
 test-kind-runtime: kind-create ## Run all non-AWS runtime examples on Kind
 	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
 		./tests/run_integration_tests.sh kind pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem
+	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+		./tests/run_external_gateway_test.sh nodeport
 
 test-basic: test-kind-runtime ## Run all non-AWS runtime tests on Kind
+
+test-advanced: kind-create ## Run shared-memory and NodePort gateway compatibility checks on Kind
+	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+		./tests/run_integration_tests.sh kind intra_pod_shmem
+	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+		./tests/run_external_gateway_test.sh nodeport
 
 check-kind-case:
 	@case "$(CASE)" in \
