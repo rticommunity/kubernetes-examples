@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+
+render_manifest() {
+    local source_manifest="$1"
+    local destination_manifest="$2"
+    local node_port="${3:-}"
+
+    if [[ -z "${RTI_TEST_NAMESPACE:-}" ]]; then
+        echo "RTI_TEST_NAMESPACE is required" >&2
+        return 1
+    fi
+    if [[ ! -f "$source_manifest" ]]; then
+        echo "Manifest not found: $source_manifest" >&2
+        return 1
+    fi
+
+    mkdir -p "$(dirname "$destination_manifest")" || return 1
+    if ! sed "s/^\([[:space:]]*namespace:\)[[:space:]]*rti-examples[[:space:]]*$/\1 $RTI_TEST_NAMESPACE/" \
+        "$source_manifest" > "$destination_manifest"; then
+        echo "Failed to render manifest: $source_manifest" >&2
+        return 1
+    fi
+
+    if [[ -n "$node_port" ]]; then
+        if ! sed -i.bak "/^[[:space:]]*port: 7400$/a\\
+      nodePort: $node_port" "$destination_manifest"; then
+            echo "Failed to inject nodePort into manifest: $destination_manifest" >&2
+            rm -f "$destination_manifest.bak"
+            return 1
+        fi
+        rm -f "$destination_manifest.bak"
+    fi
+}
+
+render_external_participant() {
+    local source_xml="$1"
+    local destination_xml="$2"
+    local address="$3"
+    local port="$4"
+
+    if [[ ! -f "$source_xml" ]]; then
+        echo "Participant XML not found: $source_xml" >&2
+        return 1
+    fi
+    if [[ -z "$address" ]]; then
+        echo "External participant address is required" >&2
+        return 1
+    fi
+    if [[ -z "$port" ]]; then
+        echo "External participant port is required" >&2
+        return 1
+    fi
+
+    mkdir -p "$(dirname "$destination_xml")" || return 1
+    if ! sed -E "s#udpv4_wan://[^<:]+:[0-9]+#udpv4_wan://$address:$port#" \
+        "$source_xml" > "$destination_xml"; then
+        echo "Failed to render participant XML: $source_xml" >&2
+        return 1
+    fi
+}
+
+subscriber_log_has_data() {
+    printf '%s\n' "$1" | grep -Eq '(Received sample|samples received|Samples received|Latency:|issue received)'
+}
+
+require_runtime_prerequisites() {
+    local missing=0
+
+    if [[ -z "${RTI_TEST_NAMESPACE:-}" ]]; then
+        echo "RTI_TEST_NAMESPACE is required" >&2
+        missing=1
+    fi
+    if [[ -z "${RTI_TEST_RESULTS_DIR:-}" ]]; then
+        echo "RTI_TEST_RESULTS_DIR is required" >&2
+        missing=1
+    fi
+    if [[ -z "${RTI_TEST_RENDER_DIR:-}" ]]; then
+        echo "RTI_TEST_RENDER_DIR is required" >&2
+        missing=1
+    fi
+    if [[ -z "${RTI_LICENSE_FILE:-}" || ! -f "${RTI_LICENSE_FILE:-}" ]]; then
+        echo "RTI_LICENSE_FILE must point to an existing file" >&2
+        missing=1
+    fi
+    if ! command -v kubectl >/dev/null 2>&1; then
+        echo "kubectl is required" >&2
+        missing=1
+    fi
+
+    [[ "$missing" -eq 0 ]]
+}
+
+collect_diagnostics() {
+    local case_name="$1"
+    local diagnostics_dir="$RTI_TEST_RESULTS_DIR/$case_name"
+    local pod
+    local pods
+
+    mkdir -p "$diagnostics_dir" || return 1
+    kubectl get pods -n "$RTI_TEST_NAMESPACE" -o wide > "$diagnostics_dir/pods.txt" 2>&1 || true
+    kubectl get services -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/services.txt" 2>&1 || true
+    kubectl get endpoints -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/endpoints.txt" 2>&1 || true
+    kubectl get events -n "$RTI_TEST_NAMESPACE" --sort-by=.lastTimestamp > "$diagnostics_dir/events.txt" 2>&1 || true
+
+    pods=$(kubectl get pods -n "$RTI_TEST_NAMESPACE" --no-headers \
+        -o custom-columns=":metadata.name" 2>/dev/null) || pods=""
+    for pod in $pods; do
+        kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" --all-containers=true \
+            > "$diagnostics_dir/$pod.log" 2>&1 || true
+    done
+}
+
+require_log_match() {
+    local pod="$1"
+    local container="$2"
+    local pattern="$3"
+    local logs
+    local case_name="${RTI_TEST_CASE:-runtime-log-match}"
+
+    if ! logs=$(kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" -c "$container" 2>&1); then
+        collect_diagnostics "$case_name"
+        return 1
+    fi
+    if ! printf '%s\n' "$logs" | grep -Eq "$pattern"; then
+        collect_diagnostics "$case_name"
+        return 1
+    fi
+}
