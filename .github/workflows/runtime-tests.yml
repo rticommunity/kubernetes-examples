@@ -1,0 +1,69 @@
+name: Runtime example tests
+
+'on':
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  kind-runtime:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          node_image: kindest/node:v1.35.8
+          config: tests/kind-config.yaml
+      - name: Write RTI license
+        env:
+          RTI_LICENSE_BASE64: ${{ secrets.RTI_LICENSE }}
+        run: |
+          test -n "$RTI_LICENSE_BASE64"
+          printf '%s' "$RTI_LICENSE_BASE64" | base64 --decode > rti_license.dat
+      - name: Run Kind examples
+        run: |
+          RTI_LICENSE_FILE="$GITHUB_WORKSPACE/rti_license.dat" \
+            ./tests/run_integration_tests.sh kind \
+              pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem
+          RTI_LICENSE_FILE="$GITHUB_WORKSPACE/rti_license.dat" \
+            ./tests/run_external_gateway_test.sh nodeport
+      - name: Upload Kind runtime results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kind-runtime-results
+          path: tests/results/
+          if-no-files-found: warn
+
+  eks-nlb-runtime:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Configure kubeconfig
+        run: aws eks update-kubeconfig --name "${{ vars.EKS_CLUSTER_NAME }}" --region "${{ vars.AWS_REGION }}"
+      - name: Write RTI license
+        env:
+          RTI_LICENSE_BASE64: ${{ secrets.RTI_LICENSE }}
+        run: |
+          test -n "$RTI_LICENSE_BASE64"
+          printf '%s' "$RTI_LICENSE_BASE64" | base64 --decode > rti_license.dat
+      - name: Run AWS NLB example
+        run: RTI_LICENSE_FILE="$GITHUB_WORKSPACE/rti_license.dat" ./tests/run_external_gateway_test.sh loadbalancer
+      - name: Upload EKS NLB runtime results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eks-nlb-runtime-results
+          path: tests/results/
+          if-no-files-found: warn

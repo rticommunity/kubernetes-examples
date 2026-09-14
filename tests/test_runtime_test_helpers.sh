@@ -189,3 +189,12 @@ if require_runtime_prerequisites; then
     echo "require_runtime_prerequisites accepted an unset RTI_LICENSE_FILE" >&2
     exit 1
 fi
+
+grep -Fq 'pull_request:' "$REPO_ROOT/.github/workflows/ci.yml"
+if grep -Fq 'integration-tests:' "$REPO_ROOT/.github/workflows/ci.yml"; then
+    echo "static CI must not retain the runtime integration job" >&2
+    exit 1
+fi
+grep -Fq 'refs/heads/main' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+grep -Fq 'id-token: write' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+grep -Fq 'aws-actions/configure-aws-credentials' "$REPO_ROOT/.github/workflows/runtime-tests.yml"

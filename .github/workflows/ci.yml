@@ -20,7 +20,7 @@ jobs:
       - name: Validate Kubernetes YAML files
         run: |
           find . -name "*.yaml" -o -name "*.yml" | grep -v '.github' | \
-            xargs -I {} sh -c 'echo "Validating {}" && kubectl --dry-run=client apply -f {} || echo "Warning: {} validation failed"'
+            xargs -I {} sh -c 'echo "Validating {}" && kubectl --dry-run=client apply -f {}'
 
       - name: Lint YAML files
         uses: ibiqlik/action-yamllint@v3
