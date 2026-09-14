@@ -19,8 +19,17 @@ jobs:
 
       - name: Validate Kubernetes YAML files
         run: |
-          find . -name "*.yaml" -o -name "*.yml" | grep -v '.github' | \
-            xargs -I {} sh -c 'echo "Validating {}" && kubectl --dry-run=client apply -f {}'
+          while IFS= read -r -d '' file; do
+            echo "Validating $file"
+            kubectl --dry-run=client apply -f "$file"
+          done < <(
+            find . -type f \( -name "*.yaml" -o -name "*.yml" \) \
+              ! -path "./.github/*" \
+              ! -path "./tests/kind-config.yaml" -print0
+          )
+
+      - name: Run no-cluster runtime helper regression
+        run: make test-runtime-helpers
 
       - name: Lint YAML files
         uses: ibiqlik/action-yamllint@v3

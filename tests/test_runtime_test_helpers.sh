@@ -377,6 +377,18 @@ if grep -Fq 'integration-tests:' "$REPO_ROOT/.github/workflows/ci.yml"; then
     echo "static CI must not retain the runtime integration job" >&2
     exit 1
 fi
+ci_workflow_regression_failed=0
+if ! grep -Fq 'make test-runtime-helpers' "$REPO_ROOT/.github/workflows/ci.yml"; then
+    echo "static CI must invoke the no-cluster runtime helper regression" >&2
+    ci_workflow_regression_failed=1
+fi
+if ! grep -Fq '! -path "./tests/kind-config.yaml"' "$REPO_ROOT/.github/workflows/ci.yml"; then
+    echo "static CI must exclude the Kind configuration from Kubernetes API validation" >&2
+    ci_workflow_regression_failed=1
+fi
+if (( ci_workflow_regression_failed )); then
+    exit 1
+fi
 grep -Fq 'security-events: write' "$REPO_ROOT/.github/workflows/ci.yml"
 grep -Fq 'refs/heads/main' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'id-token: write' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
