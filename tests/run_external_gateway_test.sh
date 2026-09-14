@@ -41,7 +41,6 @@ cleanup() {
     if [[ "$namespace_created" == true ]]; then
         kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s >/dev/null 2>&1 || true
     fi
-    rm -rf "$RTI_TEST_RENDER_DIR"
     exit "$exit_status"
 }
 trap cleanup EXIT
@@ -56,12 +55,8 @@ configure_mode() {
             routing_workload="statefulset/rs-rwt"
             ;;
         loadbalancer)
-            if [[ -z "${RTI_EXTERNAL_ADDRESS:-}" ]]; then
-                log_error "RTI_EXTERNAL_ADDRESS is required for loadbalancer mode"
-                return 1
-            fi
             example_dir="$REPO_ROOT/external_to_pod_lb_gw"
-            external_address="$RTI_EXTERNAL_ADDRESS"
+            external_address=""
             external_port="7400"
             service_manifest="rtiroutingservice_loadbalancer.yaml"
             routing_workload="deployment/rti-routingservice"
@@ -77,6 +72,21 @@ require_gateway_prerequisites() {
     require_runtime_prerequisites || return 1
     if ! command -v docker >/dev/null 2>&1; then
         log_error "docker is required"
+        return 1
+    fi
+}
+
+render_routing_service_config() {
+    local render_dir="$RTI_TEST_RENDER_DIR/$MODE"
+    local source_xml="$example_dir/USER_ROUTING_SERVICE.xml"
+    local rendered_xml="$render_dir/USER_ROUTING_SERVICE.xml"
+
+    if [[ ! -f "$source_xml" ]]; then
+        log_error "Routing Service XML not found: $source_xml"
+        return 1
+    fi
+    if ! cp "$source_xml" "$rendered_xml"; then
+        log_error "Failed to render Routing Service XML: $source_xml"
         return 1
     fi
 }
@@ -101,16 +111,11 @@ set_routing_service_public_address() {
 
 render_gateway_manifests() {
     local render_dir="$RTI_TEST_RENDER_DIR/$MODE"
-    local routing_service_manifest="$render_dir/rtiroutingservice.yaml"
 
     mkdir -p "$render_dir"
     render_manifest \
         "$example_dir/rticlouddiscoveryservice.yaml" \
         "$render_dir/rticlouddiscoveryservice.yaml"
-    render_manifest \
-        "$example_dir/rtiroutingservice.yaml" \
-        "$routing_service_manifest"
-    set_routing_service_public_address "$routing_service_manifest"
     if [[ "$MODE" == "nodeport" ]]; then
         render_manifest \
             "$example_dir/$service_manifest" \
@@ -124,6 +129,21 @@ render_gateway_manifests() {
     render_manifest \
         "$example_dir/rtiddsping_cds_sub.yaml" \
         "$render_dir/rtiddsping_cds_sub.yaml"
+    render_routing_service_config
+}
+
+render_endpoint_dependent_manifests() {
+    local render_dir="$RTI_TEST_RENDER_DIR/$MODE"
+    local routing_service_manifest="$render_dir/rtiroutingservice.yaml"
+
+    if [[ -z "$external_address" ]]; then
+        log_error "External address is required after endpoint discovery"
+        return 1
+    fi
+    render_manifest \
+        "$example_dir/rtiroutingservice.yaml" \
+        "$routing_service_manifest"
+    set_routing_service_public_address "$routing_service_manifest"
     render_external_participant \
         "$example_dir/rwt_participant.xml" \
         "$render_dir/rwt_participant.xml" \
@@ -139,7 +159,7 @@ apply_gateway_resources() {
         -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
 
     kubectl create configmap routingservice-rwt \
-        --from-file="USER_ROUTING_SERVICE.xml=$example_dir/USER_ROUTING_SERVICE.xml" \
+        --from-file="USER_ROUTING_SERVICE.xml=$render_dir/USER_ROUTING_SERVICE.xml" \
         -n "$RTI_TEST_NAMESPACE"
     kubectl apply -f "$render_dir/rtiroutingservice.yaml"
     kubectl rollout status "$routing_workload" \
@@ -151,6 +171,10 @@ apply_gateway_resources() {
         -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
 }
 
+apply_load_balancer_service() {
+    kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/$service_manifest"
+}
+
 wait_for_load_balancer() {
     local deadline=$(( $(date +%s) + LOAD_BALANCER_TIMEOUT_SECONDS ))
     local hostname
@@ -159,6 +183,7 @@ wait_for_load_balancer() {
         hostname="$(kubectl get service rti-routingservice -n "$RTI_TEST_NAMESPACE" \
             -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
         if [[ -n "$hostname" ]]; then
+            external_address="$hostname"
             log_info "LoadBalancer hostname is $hostname"
             return 0
         fi
@@ -218,9 +243,25 @@ main() {
     kubectl create configmap rti-license --from-file="rti_license.dat=$RTI_LICENSE_FILE" \
         -n "$RTI_TEST_NAMESPACE"
 
-    apply_gateway_resources
     if [[ "$MODE" == "loadbalancer" ]]; then
+        kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rticlouddiscoveryservice.yaml"
+        kubectl rollout status deployment/rti-clouddiscoveryservice \
+            -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
+        apply_load_balancer_service
         wait_for_load_balancer
+        render_endpoint_dependent_manifests
+        kubectl create configmap routingservice-rwt \
+            --from-file="USER_ROUTING_SERVICE.xml=$RTI_TEST_RENDER_DIR/$MODE/USER_ROUTING_SERVICE.xml" \
+            -n "$RTI_TEST_NAMESPACE"
+        kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rtiroutingservice.yaml"
+        kubectl rollout status "$routing_workload" \
+            -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
+        kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rtiddsping_cds_sub.yaml"
+        kubectl rollout status deployment/rtiddsping-sub \
+            -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
+    else
+        render_endpoint_dependent_manifests
+        apply_gateway_resources
     fi
     run_external_publisher
     require_subscriber_data_flow

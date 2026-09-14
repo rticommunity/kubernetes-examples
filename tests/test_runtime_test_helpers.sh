@@ -71,6 +71,101 @@ if render_external_participant "$tmp_dir/no-peer.xml" "$tmp_dir/rendered/no-peer
     exit 1
 fi
 
+gateway_test_bin="$tmp_dir/gateway-bin"
+gateway_trace="$tmp_dir/gateway-trace.txt"
+gateway_results="$tmp_dir/gateway-results"
+gateway_render_dir="$gateway_results/rendered"
+mkdir -p "$gateway_test_bin"
+touch "$gateway_trace"
+printf 'test-license\n' > "$tmp_dir/rti_license.dat"
+
+cat > "$gateway_test_bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "$1" in
+    apply)
+        printf 'apply:%s\n' "$3" >> "$FAKE_GATEWAY_TRACE"
+        ;;
+    rollout)
+        printf 'rollout:%s\n' "$3" >> "$FAKE_GATEWAY_TRACE"
+        ;;
+    create)
+        if [[ "$2" == "configmap" ]]; then
+            printf 'configmap:%s:%s\n' "$3" "$4" >> "$FAKE_GATEWAY_TRACE"
+        fi
+        ;;
+    set)
+        manifest=""
+        public_ip=""
+        shift
+        while [[ "$#" -gt 0 ]]; do
+            if [[ "$1" == "-f" ]]; then
+                manifest="$2"
+                shift 2
+                continue
+            fi
+            if [[ "$1" == PUBLIC_IP=* ]]; then
+                public_ip="${1#PUBLIC_IP=}"
+            fi
+            shift
+        done
+        printf 'set-public-ip:%s\n' "$public_ip" >> "$FAKE_GATEWAY_TRACE"
+        sed "s/203\.0\.113\.20/$public_ip/" "$manifest"
+        ;;
+    get)
+        if [[ "$2" == "service" ]]; then
+            printf 'load-balancer-hostname\n' >> "$FAKE_GATEWAY_TRACE"
+            printf 'nlb.example.test'
+        elif [[ "$2" == "pods" ]]; then
+            printf 'subscriber-pod'
+        fi
+        ;;
+    logs)
+        printf 'Received sample\n'
+        ;;
+esac
+SH
+chmod +x "$gateway_test_bin/kubectl"
+
+cat > "$gateway_test_bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf 'docker:%s\n' "$*" >> "$FAKE_GATEWAY_TRACE"
+SH
+chmod +x "$gateway_test_bin/docker"
+
+if ! env -u RTI_EXTERNAL_ADDRESS \
+    PATH="$gateway_test_bin:$PATH" \
+    FAKE_GATEWAY_TRACE="$gateway_trace" \
+    RTI_LICENSE_FILE="$tmp_dir/rti_license.dat" \
+    RTI_TEST_RESULTS_DIR="$gateway_results" \
+    RTI_TEST_RENDER_DIR="$gateway_render_dir" \
+    bash "$REPO_ROOT/tests/run_external_gateway_test.sh" loadbalancer; then
+    echo "loadbalancer mode must discover its endpoint without RTI_EXTERNAL_ADDRESS" >&2
+    exit 1
+fi
+
+rendered_gateway_dir="$gateway_render_dir/loadbalancer"
+cmp "$REPO_ROOT/external_to_pod_lb_gw/USER_ROUTING_SERVICE.xml" \
+    "$rendered_gateway_dir/USER_ROUTING_SERVICE.xml"
+grep -Fq 'udpv4_wan://nlb.example.test:7400' "$rendered_gateway_dir/rwt_participant.xml"
+grep -Fq 'value: "nlb.example.test"' "$rendered_gateway_dir/rtiroutingservice.yaml"
+grep -Fq "configmap:routingservice-rwt:--from-file=USER_ROUTING_SERVICE.xml=$rendered_gateway_dir/USER_ROUTING_SERVICE.xml" \
+    "$gateway_trace"
+
+service_apply_line="$(grep -nF "apply:$rendered_gateway_dir/rtiroutingservice_loadbalancer.yaml" "$gateway_trace" | cut -d: -f1)"
+hostname_line="$(grep -nF 'load-balancer-hostname' "$gateway_trace" | cut -d: -f1)"
+public_ip_line="$(grep -nF 'set-public-ip:nlb.example.test' "$gateway_trace" | cut -d: -f1)"
+routing_configmap_line="$(grep -nF 'configmap:routingservice-rwt:' "$gateway_trace" | cut -d: -f1)"
+
+if [[ -z "$service_apply_line" || -z "$hostname_line" || -z "$public_ip_line" || -z "$routing_configmap_line" ]] ||
+    (( service_apply_line >= hostname_line || hostname_line >= public_ip_line || public_ip_line >= routing_configmap_line )); then
+    echo "loadbalancer mode did not apply, discover, and render in endpoint dependency order" >&2
+    exit 1
+fi
+
 for accepted_log in \
     $'starting\nReceived sample\n' \
     $'starting\nsamples received\n' \
