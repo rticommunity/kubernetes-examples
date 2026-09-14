@@ -13,22 +13,39 @@ render_manifest() {
         echo "Manifest not found: $source_manifest" >&2
         return 1
     fi
+    if ! grep -Eq '^[[:space:]]*namespace:[[:space:]]*rti-examples[[:space:]]*$' "$source_manifest"; then
+        echo "Manifest has no rti-examples namespace to replace: $source_manifest" >&2
+        return 1
+    fi
 
     mkdir -p "$(dirname "$destination_manifest")" || return 1
+    local rendered_manifest
+    rendered_manifest=$(mktemp "$destination_manifest.tmp.XXXXXX") || return 1
     if ! sed "s/^\([[:space:]]*namespace:\)[[:space:]]*rti-examples[[:space:]]*$/\1 $RTI_TEST_NAMESPACE/" \
-        "$source_manifest" > "$destination_manifest"; then
+        "$source_manifest" > "$rendered_manifest"; then
         echo "Failed to render manifest: $source_manifest" >&2
+        rm -f "$rendered_manifest"
+        return 1
+    fi
+    if cmp -s "$source_manifest" "$rendered_manifest"; then
+        echo "Manifest namespace substitution was a no-op: $source_manifest" >&2
+        rm -f "$rendered_manifest"
         return 1
     fi
 
     if [[ -n "$node_port" ]]; then
         if ! sed -i.bak "/^[[:space:]]*port: 7400$/a\\
-      nodePort: $node_port" "$destination_manifest"; then
-            echo "Failed to inject nodePort into manifest: $destination_manifest" >&2
-            rm -f "$destination_manifest.bak"
+      nodePort: $node_port" "$rendered_manifest"; then
+            echo "Failed to inject nodePort into manifest: $source_manifest" >&2
+            rm -f "$rendered_manifest.bak" "$rendered_manifest"
             return 1
         fi
-        rm -f "$destination_manifest.bak"
+        rm -f "$rendered_manifest.bak"
+    fi
+    if ! mv "$rendered_manifest" "$destination_manifest"; then
+        echo "Failed to write rendered manifest: $destination_manifest" >&2
+        rm -f "$rendered_manifest"
+        return 1
     fi
 }
 
@@ -50,11 +67,28 @@ render_external_participant() {
         echo "External participant port is required" >&2
         return 1
     fi
+    if ! grep -Eq 'udpv4_wan://[^<:]+:[0-9]+' "$source_xml"; then
+        echo "Participant XML has no WAN peer to replace: $source_xml" >&2
+        return 1
+    fi
 
     mkdir -p "$(dirname "$destination_xml")" || return 1
+    local rendered_xml
+    rendered_xml=$(mktemp "$destination_xml.tmp.XXXXXX") || return 1
     if ! sed -E "s#udpv4_wan://[^<:]+:[0-9]+#udpv4_wan://$address:$port#" \
-        "$source_xml" > "$destination_xml"; then
+        "$source_xml" > "$rendered_xml"; then
         echo "Failed to render participant XML: $source_xml" >&2
+        rm -f "$rendered_xml"
+        return 1
+    fi
+    if cmp -s "$source_xml" "$rendered_xml"; then
+        echo "Participant XML substitution was a no-op: $source_xml" >&2
+        rm -f "$rendered_xml"
+        return 1
+    fi
+    if ! mv "$rendered_xml" "$destination_xml"; then
+        echo "Failed to write rendered participant XML: $destination_xml" >&2
+        rm -f "$rendered_xml"
         return 1
     fi
 }
