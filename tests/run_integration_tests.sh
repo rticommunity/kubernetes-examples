@@ -236,6 +236,10 @@ verify_case_data_flow() {
     case "$case_name" in
         pod_to_pod_unicast_disc|pod_to_pod_multicast_disc)
             require_subscriber_data_flow "app=rtiddsping-sub" "rtiddsping-sub"
+            if [[ "$case_name" == "pod_to_pod_unicast_disc" ]] &&
+                rendered_workload_exists "$case_name" "deployment/rtiddsping-sub-ha"; then
+                require_subscriber_data_flow "app=rtiddsping-sub-ha" "rtiddsping-sub-ha"
+            fi
             ;;
         intra_pod_shmem)
             require_subscriber_data_flow "app=rtiddsping" "rtiddsping-sub"
