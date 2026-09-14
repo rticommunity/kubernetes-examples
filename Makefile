@@ -1,5 +1,5 @@
 # Makefile for RTI Connext DDS Kubernetes Examples
-.PHONY: help install-dev-tools lint test test-basic test-advanced clean validate-yaml security-scan
+.PHONY: help install-dev-tools lint test test-basic test-advanced clean validate-yaml security-scan test-runtime-helpers test-kind-runtime
 
 # Default target
 .DEFAULT_GOAL := help
@@ -47,6 +47,13 @@ lint: ## Run YAML linting
 ##@ Testing
 
 test: test-basic test-advanced ## Run all tests
+
+test-runtime-helpers: ## Run runtime test helper regression tests
+	@bash tests/test_runtime_test_helpers.sh
+
+test-kind-runtime: kind-create ## Run all non-AWS runtime examples on Kind
+	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+		./tests/run_integration_tests.sh kind pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem
 
 test-basic: ## Run basic tests (multicast, unicast, shared memory)
 	@echo "Running basic integration tests..."

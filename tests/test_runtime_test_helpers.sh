@@ -68,3 +68,9 @@ if subscriber_log_has_data $'starting\nno data\n'; then
     echo "subscriber_log_has_data accepted a log without data" >&2
     exit 1
 fi
+
+unset RTI_LICENSE_FILE
+if require_runtime_prerequisites; then
+    echo "require_runtime_prerequisites accepted an unset RTI_LICENSE_FILE" >&2
+    exit 1
+fi
