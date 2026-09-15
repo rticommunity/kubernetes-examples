@@ -430,7 +430,16 @@ grep -Fq 'security-events: write' "$REPO_ROOT/.github/workflows/ci.yml"
 grep -Fq 'refs/heads/main' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'id-token: write' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'aws-actions/configure-aws-credentials' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
-grep -Fq -- '- id: setup-kind' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+kind_action_configuration="$(awk '
+    /^      - id: setup-kind$/ { capture = 1 }
+    capture && /^      - / && $0 != "      - id: setup-kind" { exit }
+    capture { print }
+' "$REPO_ROOT/.github/workflows/runtime-tests.yml")"
+expected_kind_action_configuration=$'      - id: setup-kind\n        uses: helm/kind-action@v1\n        with:\n          node_image: kindest/node:v1.35.8\n          config: tests/kind-config.yaml\n          cluster_name: rti-test'
+if [[ "$kind_action_configuration" != "$expected_kind_action_configuration" ]]; then
+    echo "Kind action must configure the rti-test cluster with the pinned node image and config" >&2
+    exit 1
+fi
 grep -Fq -- '- name: Run Kind integration examples' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -A 5 -F -- '- name: Run Kind integration examples' \
     "$REPO_ROOT/.github/workflows/runtime-tests.yml" | grep -Fq 'KUBECTL_CONTEXT=kind-rti-test'

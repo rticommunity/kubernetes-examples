@@ -18,6 +18,7 @@ jobs:
         with:
           node_image: kindest/node:v1.35.8
           config: tests/kind-config.yaml
+          cluster_name: rti-test
       - name: Write RTI license
         env:
           RTI_LICENSE_BASE64: ${{ secrets.RTI_LICENSE }}
