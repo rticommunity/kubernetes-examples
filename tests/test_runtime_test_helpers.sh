@@ -176,10 +176,14 @@ case "$1" in
         ;;
     stop)
         printf 'docker-stop:%s\n' "$2" >> "$FAKE_GATEWAY_TRACE"
-        kill -TERM "$(cat "$FAKE_GATEWAY_DOCKER_PID")"
         if [[ "${FAKE_DOCKER_STOP_FAILURE:-0}" == "1" ]]; then
             exit 1
         fi
+        kill -TERM "$(cat "$FAKE_GATEWAY_DOCKER_PID")"
+        ;;
+    kill)
+        printf 'docker-kill:%s\n' "$2" >> "$FAKE_GATEWAY_TRACE"
+        kill -TERM "$(cat "$FAKE_GATEWAY_DOCKER_PID")"
         ;;
 esac
 SH
@@ -271,6 +275,13 @@ if run_gateway_test FAKE_DOCKER_STOP_FAILURE=1 > "$stop_failure_output" 2>&1; th
 fi
 grep -Fq '[ERROR] Failed to stop external publisher container: rti-dds-ping-12345-2' \
     "$stop_failure_output"
+grep -Fx 'docker-stop:rti-dds-ping-12345-2' "$gateway_trace"
+grep -Fx 'docker-kill:rti-dds-ping-12345-2' "$gateway_trace"
+grep -Fx 'docker-stopped:143' "$gateway_trace"
+if kill -0 "$(cat "$tmp_dir/gateway-docker.pid")" 2>/dev/null; then
+    echo "gateway runner did not terminate and reap the publisher after docker stop failed" >&2
+    exit 1
+fi
 
 : > "$gateway_trace"
 if run_gateway_test FAKE_DELETE_NAMESPACE_FAIL=1; then

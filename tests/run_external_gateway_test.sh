@@ -237,6 +237,8 @@ start_external_publisher() {
 stop_and_reap_external_publisher() {
     local pid="$publisher_pid"
     local publisher_status=0
+    local publisher_exit_status
+    local stop_failed=false
 
     [[ -n "$pid" ]] || return 0
     publisher_pid=""
@@ -253,8 +255,39 @@ stop_and_reap_external_publisher() {
     if ! docker stop "$PUBLISHER_CONTAINER_NAME" >> "$publisher_log" 2>&1; then
         log_error "Failed to stop external publisher container: $PUBLISHER_CONTAINER_NAME"
         publisher_status=1
+        stop_failed=true
+        if ! docker kill "$PUBLISHER_CONTAINER_NAME" >> "$publisher_log" 2>&1; then
+            log_error "Failed to force-stop external publisher container: $PUBLISHER_CONTAINER_NAME"
+            publisher_status=1
+        fi
+    fi
+
+    if [[ "$stop_failed" == true ]] && jobs -pr | grep -Fxq "$pid"; then
+        if ! kill -TERM "$pid" 2>/dev/null && jobs -pr | grep -Fxq "$pid"; then
+            log_error "Failed to terminate external publisher process: $pid"
+            publisher_status=1
+        fi
+        sleep 1
+        if jobs -pr | grep -Fxq "$pid"; then
+            if ! kill -KILL "$pid" 2>/dev/null; then
+                log_error "Failed to force-terminate external publisher process: $pid"
+                publisher_status=1
+            fi
+        fi
+    fi
+
+    if wait "$pid"; then
+        :
     else
-        wait "$pid" || :
+        publisher_exit_status=$?
+        case "$publisher_exit_status" in
+            137|143)
+                ;;
+            *)
+                log_error "External publisher exited with a nonzero status while stopping"
+                publisher_status=1
+                ;;
+        esac
     fi
 
     return "$publisher_status"
