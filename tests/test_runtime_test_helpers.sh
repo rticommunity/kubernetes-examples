@@ -162,13 +162,14 @@ case "$1" in
         if [[ "${FAKE_DOCKER_START_FAILURE:-0}" == "1" ]]; then
             exit 1
         fi
-        if [[ "${FAKE_DOCKER_EXIT_FAILURE:-0}" == "1" ]]; then
-            exit 1
-        fi
         printf '%s\n' "$$" > "$FAKE_GATEWAY_DOCKER_PID"
         printf 'fake publisher stdout\n'
         printf 'fake publisher stderr\n' >&2
-        trap 'printf "docker-stopped\n" >> "$FAKE_GATEWAY_TRACE"; exit "${FAKE_DOCKER_STOP_EXIT_STATUS:-0}"' TERM INT
+        if [[ "${FAKE_DOCKER_EXIT_AFTER_START_FAILURE:-0}" == "1" ]]; then
+            sleep 2
+            exit 1
+        fi
+        trap 'printf "docker-stopped:143\n" >> "$FAKE_GATEWAY_TRACE"; exit 143' TERM INT
         while true; do
             sleep 1
         done
@@ -176,6 +177,9 @@ case "$1" in
     stop)
         printf 'docker-stop:%s\n' "$2" >> "$FAKE_GATEWAY_TRACE"
         kill -TERM "$(cat "$FAKE_GATEWAY_DOCKER_PID")"
+        if [[ "${FAKE_DOCKER_STOP_FAILURE:-0}" == "1" ]]; then
+            exit 1
+        fi
         ;;
 esac
 SH
@@ -196,9 +200,10 @@ run_gateway_test() {
         bash "$REPO_ROOT/tests/run_external_gateway_test.sh" loadbalancer
 }
 
+gateway_regression_failed=0
 if ! run_gateway_test FAKE_GATEWAY_LOGS_BEFORE_DATA=1; then
     echo "loadbalancer mode must discover its endpoint without RTI_EXTERNAL_ADDRESS" >&2
-    exit 1
+    gateway_regression_failed=1
 fi
 
 grep -Fx 'namespace:rti-test-loadbalancer-12345-2' "$gateway_trace"
@@ -218,7 +223,7 @@ if [[ "$(grep -c '^subscriber-log-read$' "$gateway_trace")" -lt 2 ]]; then
     exit 1
 fi
 grep -Fx 'docker-stop:rti-dds-ping-12345-2' "$gateway_trace"
-grep -Fx 'docker-stopped' "$gateway_trace"
+grep -Fx 'docker-stopped:143' "$gateway_trace"
 if kill -0 "$(cat "$tmp_dir/gateway-docker.pid")" 2>/dev/null; then
     echo "gateway runner did not reap the external publisher" >&2
     exit 1
@@ -245,10 +250,27 @@ if run_gateway_test FAKE_DOCKER_START_FAILURE=1; then
 fi
 
 : > "$gateway_trace"
-if run_gateway_test FAKE_DOCKER_STOP_EXIT_STATUS=1; then
-    echo "gateway runner accepted a nonzero publisher exit" >&2
+rm -f "$tmp_dir/gateway-log-calls"
+early_publisher_output="$tmp_dir/early-publisher-output.txt"
+if run_gateway_test FAKE_DOCKER_EXIT_AFTER_START_FAILURE=1 FAKE_GATEWAY_LOGS_BEFORE_DATA=1 \
+    > "$early_publisher_output" 2>&1; then
+    echo "gateway runner accepted an early publisher failure" >&2
     exit 1
 fi
+grep -Fq '[ERROR] External publisher exited with a nonzero status' "$early_publisher_output"
+if grep -Fq 'docker-stop:' "$gateway_trace"; then
+    echo "gateway runner attempted to stop an already exited publisher" >&2
+    exit 1
+fi
+
+: > "$gateway_trace"
+stop_failure_output="$tmp_dir/stop-failure-output.txt"
+if run_gateway_test FAKE_DOCKER_STOP_FAILURE=1 > "$stop_failure_output" 2>&1; then
+    echo "gateway runner accepted a failed publisher stop" >&2
+    exit 1
+fi
+grep -Fq '[ERROR] Failed to stop external publisher container: rti-dds-ping-12345-2' \
+    "$stop_failure_output"
 
 : > "$gateway_trace"
 if run_gateway_test FAKE_DELETE_NAMESPACE_FAIL=1; then
@@ -386,7 +408,11 @@ if ! grep -Fq '! -path "./tests/kind-config.yaml"' "$REPO_ROOT/.github/workflows
     echo "static CI must exclude the Kind configuration from Kubernetes API validation" >&2
     ci_workflow_regression_failed=1
 fi
-if (( ci_workflow_regression_failed )); then
+if ! grep -Fq '! -path "./.yamllint.yml"' "$REPO_ROOT/.github/workflows/ci.yml"; then
+    echo "static CI must exclude the yamllint configuration from Kubernetes API validation" >&2
+    ci_workflow_regression_failed=1
+fi
+if (( ci_workflow_regression_failed || gateway_regression_failed )); then
     exit 1
 fi
 grep -Fq 'security-events: write' "$REPO_ROOT/.github/workflows/ci.yml"

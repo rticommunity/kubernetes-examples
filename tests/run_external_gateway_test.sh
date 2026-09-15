@@ -241,15 +241,20 @@ stop_and_reap_external_publisher() {
     [[ -n "$pid" ]] || return 0
     publisher_pid=""
 
-    if kill -0 "$pid" 2>/dev/null; then
-        if ! docker stop "$PUBLISHER_CONTAINER_NAME" >> "$publisher_log" 2>&1; then
-            log_error "Failed to stop external publisher container: $PUBLISHER_CONTAINER_NAME"
-            publisher_status=1
+    if ! jobs -pr | grep -Fxq "$pid"; then
+        if wait "$pid"; then
+            log_error "External publisher exited before it could be stopped"
+        else
+            log_error "External publisher exited with a nonzero status before it could be stopped"
         fi
+        return 1
     fi
-    if ! wait "$pid"; then
-        log_error "External publisher exited with a nonzero status"
+
+    if ! docker stop "$PUBLISHER_CONTAINER_NAME" >> "$publisher_log" 2>&1; then
+        log_error "Failed to stop external publisher container: $PUBLISHER_CONTAINER_NAME"
         publisher_status=1
+    else
+        wait "$pid" || :
     fi
 
     return "$publisher_status"

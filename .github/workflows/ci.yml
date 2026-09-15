@@ -25,7 +25,8 @@ jobs:
           done < <(
             find . -type f \( -name "*.yaml" -o -name "*.yml" \) \
               ! -path "./.github/*" \
-              ! -path "./tests/kind-config.yaml" -print0
+              ! -path "./tests/kind-config.yaml" \
+              ! -path "./.yamllint.yml" -print0
           )
 
       - name: Run no-cluster runtime helper regression
