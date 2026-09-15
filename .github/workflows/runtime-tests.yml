@@ -31,7 +31,7 @@ jobs:
             ./tests/run_integration_tests.sh kind \
               pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem
       - name: Run Kind NodePort gateway
-        if: always() && steps.setup-kind.outcome == 'success'
+        if: always()
         run: |
           KUBECTL_CONTEXT=kind-rti-test RTI_LICENSE_FILE="$GITHUB_WORKSPACE/rti_license.dat" \
             ./tests/run_external_gateway_test.sh nodeport

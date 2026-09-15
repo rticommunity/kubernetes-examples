@@ -445,7 +445,7 @@ grep -A 5 -F -- '- name: Run Kind integration examples' \
     "$REPO_ROOT/.github/workflows/runtime-tests.yml" | grep -Fq 'KUBECTL_CONTEXT=kind-rti-test'
 grep -A 2 -F -- '- name: Run Kind NodePort gateway' \
     "$REPO_ROOT/.github/workflows/runtime-tests.yml" |
-    grep -Fq "if: always() && steps.setup-kind.outcome == 'success'"
+    grep -Fx '        if: always()'
 grep -A 5 -F -- '- name: Run Kind NodePort gateway' \
     "$REPO_ROOT/.github/workflows/runtime-tests.yml" | grep -Fq 'KUBECTL_CONTEXT=kind-rti-test'
 test -f "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
