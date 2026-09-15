@@ -84,6 +84,11 @@ cat > "$gateway_test_bin/kubectl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 
+printf 'kubectl:%s\n' "$*" >> "$FAKE_GATEWAY_TRACE"
+if [[ "${1:-}" == "--context" ]]; then
+    shift 2
+fi
+
 case "$1" in
     apply)
         printf 'apply:%s\n' "$3" >> "$FAKE_GATEWAY_TRACE"
@@ -190,6 +195,9 @@ SH
 chmod +x "$gateway_test_bin/docker"
 
 run_gateway_test() {
+    local mode="$1"
+    shift
+
     env -u RTI_EXTERNAL_ADDRESS \
         PATH="$gateway_test_bin:$PATH" \
         FAKE_GATEWAY_TRACE="$gateway_trace" \
@@ -201,11 +209,12 @@ run_gateway_test() {
         GITHUB_RUN_ID="12345" \
         GITHUB_RUN_ATTEMPT="2" \
         "$@" \
-        bash "$REPO_ROOT/tests/run_external_gateway_test.sh" loadbalancer
+        bash "$REPO_ROOT/tests/run_external_gateway_test.sh" "$mode"
 }
 
 gateway_regression_failed=0
-if ! run_gateway_test FAKE_GATEWAY_LOGS_BEFORE_DATA=1; then
+direct_runner_regression_failed=0
+if ! run_gateway_test loadbalancer FAKE_GATEWAY_LOGS_BEFORE_DATA=1; then
     echo "loadbalancer mode must discover its endpoint without RTI_EXTERNAL_ADDRESS" >&2
     gateway_regression_failed=1
 fi
@@ -248,7 +257,7 @@ if [[ -z "$service_apply_line" || -z "$hostname_line" || -z "$public_ip_line" ||
 fi
 
 : > "$gateway_trace"
-if run_gateway_test FAKE_DOCKER_START_FAILURE=1; then
+if run_gateway_test loadbalancer FAKE_DOCKER_START_FAILURE=1; then
     echo "gateway runner accepted a publisher startup failure" >&2
     exit 1
 fi
@@ -256,7 +265,7 @@ fi
 : > "$gateway_trace"
 rm -f "$tmp_dir/gateway-log-calls"
 early_publisher_output="$tmp_dir/early-publisher-output.txt"
-if run_gateway_test FAKE_DOCKER_EXIT_AFTER_START_FAILURE=1 FAKE_GATEWAY_LOGS_BEFORE_DATA=1 \
+if run_gateway_test loadbalancer FAKE_DOCKER_EXIT_AFTER_START_FAILURE=1 FAKE_GATEWAY_LOGS_BEFORE_DATA=1 \
     > "$early_publisher_output" 2>&1; then
     echo "gateway runner accepted an early publisher failure" >&2
     exit 1
@@ -269,7 +278,7 @@ fi
 
 : > "$gateway_trace"
 stop_failure_output="$tmp_dir/stop-failure-output.txt"
-if run_gateway_test FAKE_DOCKER_STOP_FAILURE=1 > "$stop_failure_output" 2>&1; then
+if run_gateway_test loadbalancer FAKE_DOCKER_STOP_FAILURE=1 > "$stop_failure_output" 2>&1; then
     echo "gateway runner accepted a failed publisher stop" >&2
     exit 1
 fi
@@ -284,14 +293,14 @@ if kill -0 "$(cat "$tmp_dir/gateway-docker.pid")" 2>/dev/null; then
 fi
 
 : > "$gateway_trace"
-if run_gateway_test FAKE_DELETE_NAMESPACE_FAIL=1; then
+if run_gateway_test loadbalancer FAKE_DELETE_NAMESPACE_FAIL=1; then
     echo "gateway runner accepted a namespace deletion failure after successful work" >&2
     exit 1
 fi
 grep -Fx 'delete-namespace:rti-test-loadbalancer-12345-2' "$gateway_trace"
 
 : > "$gateway_trace"
-if run_gateway_test FAKE_DOCKER_START_FAILURE=1 FAKE_DELETE_NAMESPACE_FAIL=1; then
+if run_gateway_test loadbalancer FAKE_DOCKER_START_FAILURE=1 FAKE_DELETE_NAMESPACE_FAIL=1; then
     echo "gateway runner accepted a test failure when namespace cleanup also failed" >&2
     exit 1
 fi
@@ -307,6 +316,11 @@ touch "$integration_trace"
 cat > "$integration_test_bin/kubectl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+
+printf 'kubectl:%s\n' "$*" >> "$FAKE_INTEGRATION_TRACE"
+if [[ "${1:-}" == "--context" ]]; then
+    shift 2
+fi
 
 case "$1" in
     apply)
@@ -368,6 +382,62 @@ if grep -Fq "awk: can't open file" "$integration_output"; then
     exit 1
 fi
 
+: > "$gateway_trace"
+if ! run_gateway_test nodeport KUBECTL_CONTEXT=prod; then
+    echo "nodeport mode must complete with a malicious inherited context" >&2
+    direct_runner_regression_failed=1
+fi
+for expected_gateway_call in \
+    'kubectl:--context kind-rti-test create namespace rti-test-nodeport-12345-2' \
+    "kubectl:--context kind-rti-test apply -f $gateway_render_dir/nodeport/rticlouddiscoveryservice.yaml" \
+    'kubectl:--context kind-rti-test delete namespace rti-test-nodeport-12345-2 --ignore-not-found=true --timeout=60s'
+do
+    if ! grep -Fxq "$expected_gateway_call" "$gateway_trace"; then
+        echo "nodeport runner did not force kind-rti-test: $expected_gateway_call" >&2
+        direct_runner_regression_failed=1
+    fi
+done
+if grep -Fq 'kubectl:--context prod ' "$gateway_trace"; then
+    echo "nodeport runner honored the malicious prod context" >&2
+    direct_runner_regression_failed=1
+fi
+
+: > "$gateway_trace"
+if ! run_gateway_test loadbalancer KUBECTL_CONTEXT=eks-runtime; then
+    echo "loadbalancer mode must complete with its configured EKS context" >&2
+    direct_runner_regression_failed=1
+fi
+if ! grep -Fxq 'kubectl:--context eks-runtime create namespace rti-test-loadbalancer-12345-2' \
+    "$gateway_trace"; then
+    echo "loadbalancer runner did not retain its configured EKS context" >&2
+    direct_runner_regression_failed=1
+fi
+if grep -Fq 'kubectl:--context kind-rti-test ' "$gateway_trace"; then
+    echo "loadbalancer runner forced the Kind context" >&2
+    direct_runner_regression_failed=1
+fi
+
+: > "$integration_trace"
+if ! run_integration_test KUBECTL_CONTEXT=prod > "$integration_output" 2>&1; then
+    cat "$integration_output" >&2
+    echo "integration runner must complete with a malicious inherited context" >&2
+    direct_runner_regression_failed=1
+fi
+for expected_integration_call in \
+    'kubectl:--context kind-rti-test create namespace rti-test-67890-3' \
+    "kubectl:--context kind-rti-test apply -f $integration_render_dir/intra_pod_shmem/rticlouddiscoveryservice.yaml" \
+    'kubectl:--context kind-rti-test delete namespace rti-test-67890-3 --ignore-not-found=true --timeout=60s'
+do
+    if ! grep -Fxq "$expected_integration_call" "$integration_trace"; then
+        echo "integration runner did not force kind-rti-test: $expected_integration_call" >&2
+        direct_runner_regression_failed=1
+    fi
+done
+if grep -Fq 'kubectl:--context prod ' "$integration_trace"; then
+    echo "integration runner honored the malicious prod context" >&2
+    direct_runner_regression_failed=1
+fi
+
 if run_integration_test FAKE_DELETE_NAMESPACE_FAIL=1; then
     echo "integration runner accepted a namespace deletion failure after successful work" >&2
     exit 1
@@ -411,6 +481,7 @@ if grep -Fq 'integration-tests:' "$REPO_ROOT/.github/workflows/ci.yml"; then
     exit 1
 fi
 ci_workflow_regression_failed=0
+documentation_regression_failed=0
 if ! grep -Fq 'make test-runtime-helpers' "$REPO_ROOT/.github/workflows/ci.yml"; then
     echo "static CI must invoke the no-cluster runtime helper regression" >&2
     ci_workflow_regression_failed=1
@@ -423,7 +494,17 @@ if ! grep -Fq '! -path "./.yamllint.yml"' "$REPO_ROOT/.github/workflows/ci.yml";
     echo "static CI must exclude the yamllint configuration from Kubernetes API validation" >&2
     ci_workflow_regression_failed=1
 fi
-if (( ci_workflow_regression_failed || gateway_regression_failed )); then
+if ! grep -Fq '`ValidatingAdmissionPolicy` does not constrain read verbs' \
+    "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"; then
+    echo "AWS NLB documentation must state that the admission policy does not restrict reads" >&2
+    documentation_regression_failed=1
+fi
+if ! grep -Fq '`get`, `list`, and `watch` remain broad if RBAC grants them, including Pod logs' \
+    "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"; then
+    echo "AWS NLB documentation must describe broad get/list/watch and Pod log access" >&2
+    documentation_regression_failed=1
+fi
+if (( ci_workflow_regression_failed || gateway_regression_failed || direct_runner_regression_failed || documentation_regression_failed )); then
     exit 1
 fi
 grep -Fq 'security-events: write' "$REPO_ROOT/.github/workflows/ci.yml"

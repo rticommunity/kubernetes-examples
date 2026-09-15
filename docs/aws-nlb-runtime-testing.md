@@ -173,12 +173,12 @@ spec:
   validationActions: [Deny]
 ```
 
-The policy applies only to write operations. If RBAC grants them, `list` and
-`watch` may remain broad because native RBAC cannot limit those reads by a
-namespace-name prefix. Use a dedicated test cluster when that read exposure is
-unacceptable. Do not rely on the `ClusterRole` alone for isolation, and ensure
-the workflow group has no additional RBAC bindings that bypass this policy's
-intended boundary.
+The `ValidatingAdmissionPolicy` does not constrain read verbs. `get`, `list`, and `watch` remain broad if RBAC grants them, including Pod logs through `get` on `pods/log`.
+Native RBAC cannot prefix-restrict namespace names, so an RBAC prefix does not
+isolate any of these reads. A dedicated test cluster is required if this read
+exposure is unacceptable. Do not rely on the `ClusterRole` alone for
+isolation, and ensure the workflow group has no additional RBAC bindings that
+bypass this policy's intended boundary.
 
 The external gateway test constructs a unique namespace such as
 `rti-test-loadbalancer-<RUN_ID>-<ATTEMPT>`. The mode, run ID, and attempt keep

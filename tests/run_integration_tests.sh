@@ -294,6 +294,7 @@ main() {
     fi
     shift
 
+    export KUBECTL_CONTEXT="kind-rti-test"
     require_runtime_prerequisites
     mkdir -p "$RTI_TEST_RESULTS_DIR" "$RTI_TEST_RENDER_DIR"
     runtime_kubectl create namespace "$RTI_TEST_NAMESPACE"

@@ -323,6 +323,9 @@ main() {
     fi
 
     configure_mode
+    if [[ "$MODE" == "nodeport" ]]; then
+        export KUBECTL_CONTEXT="kind-rti-test"
+    fi
     require_gateway_prerequisites
     mkdir -p "$RTI_TEST_RESULTS_DIR" "$RTI_TEST_RENDER_DIR"
     render_gateway_manifests
