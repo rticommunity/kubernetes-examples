@@ -475,11 +475,51 @@ grep -Fq 'kubectl --context "kind-rti-test" cluster-info' "$tmp_dir/make-kind-cr
 for make_output in \
     "$tmp_dir/make-test.txt" \
     "$tmp_dir/make-test-kind-runtime.txt" \
+    "$tmp_dir/make-test-advanced.txt" \
     "$tmp_dir/make-test-single.txt" \
     "$tmp_dir/make-kind-test.txt"
 do
     if ! grep -Fq 'KUBECTL_CONTEXT="kind-rti-test"' "$make_output"; then
         echo "Kind runtime target did not pass the expected kubectl context: $make_output" >&2
+        exit 1
+    fi
+done
+
+malicious_kind_cluster="unrelated-cluster"
+malicious_kind_context="unrelated-context"
+make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" test \
+    > "$tmp_dir/make-malicious-test.txt"
+make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" test-kind-runtime \
+    > "$tmp_dir/make-malicious-test-kind-runtime.txt"
+make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" test-advanced \
+    > "$tmp_dir/make-malicious-test-advanced.txt"
+make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" kind-test \
+    > "$tmp_dir/make-malicious-kind-test.txt"
+make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" \
+    test-single CASE=pod_to_pod_unicast_disc > "$tmp_dir/make-malicious-test-single.txt"
+make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" kind-create \
+    > "$tmp_dir/make-malicious-kind-create.txt"
+
+grep -Fq 'kind create cluster --name "rti-test" --config tests/kind-config.yaml' \
+    "$tmp_dir/make-malicious-kind-create.txt"
+grep -Fq 'grep -Fxq "rti-test"' "$tmp_dir/make-malicious-kind-create.txt"
+grep -Fq 'kubectl --context "kind-rti-test" cluster-info' "$tmp_dir/make-malicious-kind-create.txt"
+
+for make_output in \
+    "$tmp_dir/make-malicious-test.txt" \
+    "$tmp_dir/make-malicious-test-kind-runtime.txt" \
+    "$tmp_dir/make-malicious-test-advanced.txt" \
+    "$tmp_dir/make-malicious-test-single.txt" \
+    "$tmp_dir/make-malicious-kind-test.txt"
+do
+    if grep -Fq "$malicious_kind_cluster" "$make_output" ||
+        grep -Fq "$malicious_kind_context" "$make_output"; then
+        echo "Kind target honored a malicious identity override: $make_output" >&2
+        exit 1
+    fi
+    if grep -F 'KUBECTL_CONTEXT=' "$make_output" |
+        grep -Fv 'KUBECTL_CONTEXT="kind-rti-test"' > /dev/null; then
+        echo "Kind runtime target used an unexpected kubectl context: $make_output" >&2
         exit 1
     fi
 done

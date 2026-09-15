@@ -6,8 +6,8 @@
 
 # Variables
 KUBECTL := kubectl
-KIND_CLUSTER := rti-test
-KIND_CONTEXT := kind-$(KIND_CLUSTER)
+override KIND_CLUSTER := rti-test
+override KIND_CONTEXT := kind-rti-test
 NAMESPACE := rti-test-$(shell date +%s)
 LINT_CONFIG := .yamllint.yml
 TEST_TIMEOUT := 600
