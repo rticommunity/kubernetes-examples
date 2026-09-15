@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 
+runtime_kubectl() {
+    local kubectl_bin="${KUBECTL:-kubectl}"
+
+    if [[ -n "${KUBECTL_CONTEXT:-}" ]]; then
+        command "$kubectl_bin" --context "$KUBECTL_CONTEXT" "$@"
+    else
+        command "$kubectl_bin" "$@"
+    fi
+}
+
 render_manifest() {
     local source_manifest="$1"
     local destination_manifest="$2"
@@ -116,7 +126,7 @@ require_runtime_prerequisites() {
         echo "RTI_LICENSE_FILE must point to an existing file" >&2
         missing=1
     fi
-    if ! command -v kubectl >/dev/null 2>&1; then
+    if ! command -v "${KUBECTL:-kubectl}" >/dev/null 2>&1; then
         echo "kubectl is required" >&2
         missing=1
     fi
@@ -131,17 +141,17 @@ collect_diagnostics() {
     local pods
 
     mkdir -p "$diagnostics_dir" || return 1
-    kubectl get pods -n "$RTI_TEST_NAMESPACE" -o wide > "$diagnostics_dir/pods.txt" 2>&1 || true
-    kubectl get services -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/services.txt" 2>&1 || true
-    kubectl get service rti-routingservice -n "$RTI_TEST_NAMESPACE" -o yaml \
+    runtime_kubectl get pods -n "$RTI_TEST_NAMESPACE" -o wide > "$diagnostics_dir/pods.txt" 2>&1 || true
+    runtime_kubectl get services -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/services.txt" 2>&1 || true
+    runtime_kubectl get service rti-routingservice -n "$RTI_TEST_NAMESPACE" -o yaml \
         > "$diagnostics_dir/rti-routingservice.yaml" 2>&1 || true
-    kubectl get endpoints -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/endpoints.txt" 2>&1 || true
-    kubectl get events -n "$RTI_TEST_NAMESPACE" --sort-by=.lastTimestamp > "$diagnostics_dir/events.txt" 2>&1 || true
+    runtime_kubectl get endpoints -n "$RTI_TEST_NAMESPACE" > "$diagnostics_dir/endpoints.txt" 2>&1 || true
+    runtime_kubectl get events -n "$RTI_TEST_NAMESPACE" --sort-by=.lastTimestamp > "$diagnostics_dir/events.txt" 2>&1 || true
 
-    pods=$(kubectl get pods -n "$RTI_TEST_NAMESPACE" --no-headers \
+    pods=$(runtime_kubectl get pods -n "$RTI_TEST_NAMESPACE" --no-headers \
         -o custom-columns=":metadata.name" 2>/dev/null) || pods=""
     for pod in $pods; do
-        kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" --all-containers=true \
+        runtime_kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" --all-containers=true \
             > "$diagnostics_dir/$pod.log" 2>&1 || true
     done
 }
@@ -158,7 +168,7 @@ require_log_match() {
     deadline=$(( $(date +%s) + timeout_seconds ))
 
     while true; do
-        if logs=$(kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" -c "$container" --tail=200 2>&1) &&
+        if logs=$(runtime_kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" -c "$container" --tail=200 2>&1) &&
             printf '%s\n' "$logs" | grep -Eq "$pattern"; then
             return 0
         fi

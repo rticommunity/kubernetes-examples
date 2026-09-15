@@ -6,6 +6,8 @@
 
 # Variables
 KUBECTL := kubectl
+KIND_CLUSTER := rti-test
+KIND_CONTEXT := kind-$(KIND_CLUSTER)
 NAMESPACE := rti-test-$(shell date +%s)
 LINT_CONFIG := .yamllint.yml
 TEST_TIMEOUT := 600
@@ -52,17 +54,17 @@ test-runtime-helpers: ## Run runtime test helper regression tests
 	@bash tests/test_runtime_test_helpers.sh
 
 test-kind-runtime: kind-create ## Run all non-AWS runtime examples on Kind
-	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+	@KUBECTL_CONTEXT="$(KIND_CONTEXT)" RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
 		./tests/run_integration_tests.sh kind pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem
-	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+	@KUBECTL_CONTEXT="$(KIND_CONTEXT)" RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
 		./tests/run_external_gateway_test.sh nodeport
 
 test-basic: test-kind-runtime ## Run all non-AWS runtime tests on Kind
 
 test-advanced: kind-create ## Run shared-memory and NodePort gateway compatibility checks on Kind
-	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+	@KUBECTL_CONTEXT="$(KIND_CONTEXT)" RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
 		./tests/run_integration_tests.sh kind intra_pod_shmem
-	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+	@KUBECTL_CONTEXT="$(KIND_CONTEXT)" RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
 		./tests/run_external_gateway_test.sh nodeport
 
 check-kind-case:
@@ -72,7 +74,7 @@ check-kind-case:
 	esac
 
 test-single: check-kind-case kind-create ## Run one non-AWS runtime case (usage: make test-single CASE=pod_to_pod_unicast_disc)
-	@RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
+	@KUBECTL_CONTEXT="$(KIND_CONTEXT)" RTI_LICENSE_FILE=$${RTI_LICENSE_FILE:?Set RTI_LICENSE_FILE to a valid RTI license} \
 		./tests/run_integration_tests.sh kind "$(CASE)"
 
 ##@ Security
@@ -88,12 +90,17 @@ security-scan: ## Run security scanning with Trivy
 
 kind-create: ## Create local kind cluster for testing
 	@echo "Creating kind cluster..."
-	@kind create cluster --name rti-test --config tests/kind-config.yaml || true
-	@kubectl cluster-info --context kind-rti-test
+	@if kind get clusters | grep -Fxq "$(KIND_CLUSTER)"; then \
+		echo "Kind cluster $(KIND_CLUSTER) already exists"; \
+	else \
+		kind create cluster --name "$(KIND_CLUSTER)" --config tests/kind-config.yaml; \
+	fi
+	@kind get clusters | grep -Fxq "$(KIND_CLUSTER)"
+	@$(KUBECTL) --context "$(KIND_CONTEXT)" cluster-info
 
 kind-delete: ## Delete local kind cluster
 	@echo "Deleting kind cluster..."
-	@kind delete cluster --name rti-test
+	@kind delete cluster --name "$(KIND_CLUSTER)"
 
 kind-test: test-kind-runtime ## Run non-AWS runtime tests on local kind cluster
 	@$(MAKE) kind-delete

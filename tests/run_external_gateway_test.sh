@@ -46,7 +46,7 @@ cleanup() {
         collect_diagnostics "$MODE" || true
     fi
     if [[ "$namespace_created" == true ]]; then
-        if ! kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s; then
+        if ! runtime_kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s; then
             log_error "Failed to delete test namespace: $RTI_TEST_NAMESPACE"
             cleanup_status=1
         fi
@@ -109,7 +109,7 @@ set_routing_service_public_address() {
     local updated_manifest
 
     updated_manifest=$(mktemp "$routing_service_manifest.tmp.XXXXXX") || return 1
-    if ! kubectl set env --local -f "$routing_service_manifest" -o yaml \
+    if ! runtime_kubectl set env --local -f "$routing_service_manifest" -o yaml \
         "PUBLIC_IP=$external_address" > "$updated_manifest"; then
         log_error "Failed to set Routing Service public address"
         rm -f "$updated_manifest"
@@ -167,25 +167,25 @@ render_endpoint_dependent_manifests() {
 apply_gateway_resources() {
     local render_dir="$RTI_TEST_RENDER_DIR/$MODE"
 
-    kubectl apply -f "$render_dir/rticlouddiscoveryservice.yaml"
-    kubectl rollout status deployment/rti-clouddiscoveryservice \
+    runtime_kubectl apply -f "$render_dir/rticlouddiscoveryservice.yaml"
+    runtime_kubectl rollout status deployment/rti-clouddiscoveryservice \
         -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
 
-    kubectl create configmap routingservice-rwt \
+    runtime_kubectl create configmap routingservice-rwt \
         --from-file="USER_ROUTING_SERVICE.xml=$render_dir/USER_ROUTING_SERVICE.xml" \
         -n "$RTI_TEST_NAMESPACE"
-    kubectl apply -f "$render_dir/rtiroutingservice.yaml"
-    kubectl rollout status "$routing_workload" \
+    runtime_kubectl apply -f "$render_dir/rtiroutingservice.yaml"
+    runtime_kubectl rollout status "$routing_workload" \
         -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
 
-    kubectl apply -f "$render_dir/$service_manifest"
-    kubectl apply -f "$render_dir/rtiddsping_cds_sub.yaml"
-    kubectl rollout status deployment/rtiddsping-sub \
+    runtime_kubectl apply -f "$render_dir/$service_manifest"
+    runtime_kubectl apply -f "$render_dir/rtiddsping_cds_sub.yaml"
+    runtime_kubectl rollout status deployment/rtiddsping-sub \
         -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
 }
 
 apply_load_balancer_service() {
-    kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/$service_manifest"
+    runtime_kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/$service_manifest"
 }
 
 wait_for_load_balancer() {
@@ -193,7 +193,7 @@ wait_for_load_balancer() {
     local hostname
 
     while [[ "$(date +%s)" -lt "$deadline" ]]; do
-        hostname="$(kubectl get service rti-routingservice -n "$RTI_TEST_NAMESPACE" \
+        hostname="$(runtime_kubectl get service rti-routingservice -n "$RTI_TEST_NAMESPACE" \
             -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
         if [[ -n "$hostname" ]]; then
             external_address="$hostname"
@@ -265,7 +265,7 @@ require_subscriber_data_flow() {
     local subscriber_pod
 
     while [[ "$(date +%s)" -lt "$deadline" ]]; do
-        subscriber_pod="$(kubectl get pods -n "$RTI_TEST_NAMESPACE" -l app=rtiddsping-sub \
+        subscriber_pod="$(runtime_kubectl get pods -n "$RTI_TEST_NAMESPACE" -l app=rtiddsping-sub \
             -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
         if [[ -n "$subscriber_pod" ]]; then
             if require_log_match "$subscriber_pod" "rtiddsping-sub" \
@@ -294,26 +294,26 @@ main() {
     mkdir -p "$RTI_TEST_RESULTS_DIR" "$RTI_TEST_RENDER_DIR"
     render_gateway_manifests
 
-    kubectl create namespace "$RTI_TEST_NAMESPACE"
+    runtime_kubectl create namespace "$RTI_TEST_NAMESPACE"
     namespace_created=true
-    kubectl create configmap rti-license --from-file="rti_license.dat=$RTI_LICENSE_FILE" \
+    runtime_kubectl create configmap rti-license --from-file="rti_license.dat=$RTI_LICENSE_FILE" \
         -n "$RTI_TEST_NAMESPACE"
 
     if [[ "$MODE" == "loadbalancer" ]]; then
-        kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rticlouddiscoveryservice.yaml"
-        kubectl rollout status deployment/rti-clouddiscoveryservice \
+        runtime_kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rticlouddiscoveryservice.yaml"
+        runtime_kubectl rollout status deployment/rti-clouddiscoveryservice \
             -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
         apply_load_balancer_service
         wait_for_load_balancer
         render_endpoint_dependent_manifests
-        kubectl create configmap routingservice-rwt \
+        runtime_kubectl create configmap routingservice-rwt \
             --from-file="USER_ROUTING_SERVICE.xml=$RTI_TEST_RENDER_DIR/$MODE/USER_ROUTING_SERVICE.xml" \
             -n "$RTI_TEST_NAMESPACE"
-        kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rtiroutingservice.yaml"
-        kubectl rollout status "$routing_workload" \
+        runtime_kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rtiroutingservice.yaml"
+        runtime_kubectl rollout status "$routing_workload" \
             -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
-        kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rtiddsping_cds_sub.yaml"
-        kubectl rollout status deployment/rtiddsping-sub \
+        runtime_kubectl apply -f "$RTI_TEST_RENDER_DIR/$MODE/rtiddsping_cds_sub.yaml"
+        runtime_kubectl rollout status deployment/rtiddsping-sub \
             -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT"
     else
         render_endpoint_dependent_manifests

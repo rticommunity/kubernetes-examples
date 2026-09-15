@@ -447,7 +447,45 @@ make -n test-advanced > "$tmp_dir/make-test-advanced.txt"
 grep -Fq './tests/run_integration_tests.sh kind intra_pod_shmem' "$tmp_dir/make-test-advanced.txt"
 grep -Fq './tests/run_external_gateway_test.sh nodeport' "$tmp_dir/make-test-advanced.txt"
 make -n kind-test > "$tmp_dir/make-kind-test.txt"
-grep -Fq 'kind delete cluster --name rti-test' "$tmp_dir/make-kind-test.txt"
+grep -Fq 'kind delete cluster --name "rti-test"' "$tmp_dir/make-kind-test.txt"
 make -n test-single CASE=pod_to_pod_unicast_disc > "$tmp_dir/make-test-single.txt"
 grep -Fq './tests/run_integration_tests.sh kind "pod_to_pod_unicast_disc"' \
     "$tmp_dir/make-test-single.txt"
+
+make -n kind-create > "$tmp_dir/make-kind-create.txt"
+if grep -Fq 'kind create cluster --name rti-test --config tests/kind-config.yaml || true' \
+    "$tmp_dir/make-kind-create.txt"; then
+    echo "kind-create must not suppress cluster creation failures" >&2
+    exit 1
+fi
+grep -Fq 'kind get clusters' "$tmp_dir/make-kind-create.txt"
+grep -Fq 'kubectl --context "kind-rti-test" cluster-info' "$tmp_dir/make-kind-create.txt"
+
+for make_output in \
+    "$tmp_dir/make-test.txt" \
+    "$tmp_dir/make-test-kind-runtime.txt" \
+    "$tmp_dir/make-test-single.txt" \
+    "$tmp_dir/make-kind-test.txt"
+do
+    if ! grep -Fq 'KUBECTL_CONTEXT="kind-rti-test"' "$make_output"; then
+        echo "Kind runtime target did not pass the expected kubectl context: $make_output" >&2
+        exit 1
+    fi
+done
+
+context_test_bin="$tmp_dir/context-bin"
+context_trace="$tmp_dir/context-trace.txt"
+mkdir -p "$context_test_bin"
+cat > "$context_test_bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf '%s\n' "$*" > "$FAKE_CONTEXT_TRACE"
+SH
+chmod +x "$context_test_bin/kubectl"
+
+PATH="$context_test_bin:$PATH" \
+    KUBECTL_CONTEXT="kind-rti-test" \
+    FAKE_CONTEXT_TRACE="$context_trace" \
+    runtime_kubectl get namespaces
+grep -Fx -- '--context kind-rti-test get namespaces' "$context_trace"

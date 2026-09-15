@@ -36,7 +36,7 @@ cleanup() {
     local cleanup_status=0
 
     if [[ "$namespace_created" == true ]]; then
-        if ! kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s; then
+        if ! runtime_kubectl delete namespace "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s; then
             log_error "Failed to delete test namespace: $RTI_TEST_NAMESPACE"
             cleanup_status=1
         fi
@@ -122,7 +122,7 @@ wait_for_workloads() {
     while IFS= read -r workload; do
         [[ -n "$workload" ]] || continue
         log_info "Waiting for $workload"
-        kubectl rollout status "$workload" -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT" || return 1
+        runtime_kubectl rollout status "$workload" -n "$RTI_TEST_NAMESPACE" --timeout="$WORKLOAD_TIMEOUT" || return 1
     done < <(workload_references "$@")
 }
 
@@ -163,7 +163,7 @@ apply_manifests() {
 
     for manifest in "$@"; do
         log_info "Applying $manifest"
-        kubectl apply -f "$manifest" || return 1
+        runtime_kubectl apply -f "$manifest" || return 1
     done
 }
 
@@ -204,7 +204,7 @@ apply_case_resources() {
 pod_for_label() {
     local label="$1"
 
-    kubectl get pods -n "$RTI_TEST_NAMESPACE" -l "$label" \
+    runtime_kubectl get pods -n "$RTI_TEST_NAMESPACE" -l "$label" \
         -o jsonpath='{.items[0].metadata.name}'
 }
 
@@ -217,7 +217,7 @@ require_subscriber_data_flow() {
 
     while [[ "$(date +%s)" -lt "$deadline" ]]; do
         pod="$(pod_for_label "$label")"
-        if [[ -n "$pod" ]] && logs="$(kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" -c "$container" --tail=200 2>&1)" \
+        if [[ -n "$pod" ]] && logs="$(runtime_kubectl logs "$pod" -n "$RTI_TEST_NAMESPACE" -c "$container" --tail=200 2>&1)" \
             && subscriber_log_has_data "$logs"; then
             log_info "Verified data flow in $pod/$container"
             return 0
@@ -270,7 +270,7 @@ delete_case_resources() {
     local case_name="$1"
     local render_dir="$RTI_TEST_RENDER_DIR/$case_name"
 
-    kubectl delete -f "$render_dir" -n "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s
+    runtime_kubectl delete -f "$render_dir" -n "$RTI_TEST_NAMESPACE" --ignore-not-found=true --timeout=60s
 }
 
 run_case() {
@@ -296,9 +296,9 @@ main() {
 
     require_runtime_prerequisites
     mkdir -p "$RTI_TEST_RESULTS_DIR" "$RTI_TEST_RENDER_DIR"
-    kubectl create namespace "$RTI_TEST_NAMESPACE"
+    runtime_kubectl create namespace "$RTI_TEST_NAMESPACE"
     namespace_created=true
-    kubectl create configmap rti-license --from-file="rti_license.dat=$RTI_LICENSE_FILE" \
+    runtime_kubectl create configmap rti-license --from-file="rti_license.dat=$RTI_LICENSE_FILE" \
         -n "$RTI_TEST_NAMESPACE"
 
     for case_name in "$@"; do
