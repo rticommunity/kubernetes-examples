@@ -40,12 +40,12 @@ See the individual example READMEs for [multicast](pod_to_pod_multicast_disc/),
 ## Running integration tests
 
 Set `RTI_LICENSE_FILE` to a valid local RTI license. The full local Kind suite
-runs unicast, multicast, shared-memory, and NodePort gateway checks:
+runs unicast, multicast, shared-memory, and NodePort gateway checks. The Make
+target creates the fixed `rti-test` Kind cluster before running the suite:
 
 ```bash
-RTI_LICENSE_FILE=/path/to/rti_license.dat make test
+RTI_LICENSE_FILE=/path/to/rti_license.dat make test-kind-runtime
 RTI_LICENSE_FILE=/path/to/rti_license.dat make test-single CASE=pod_to_pod_unicast_disc
-RTI_LICENSE_FILE=/path/to/rti_license.dat ./tests/run_external_gateway_test.sh nodeport
 ```
 
 The runners create and remove their own dynamic test namespaces. The

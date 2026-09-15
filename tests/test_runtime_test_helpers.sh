@@ -430,9 +430,15 @@ grep -Fq 'security-events: write' "$REPO_ROOT/.github/workflows/ci.yml"
 grep -Fq 'refs/heads/main' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'id-token: write' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq 'aws-actions/configure-aws-credentials' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+grep -Fq -- '- id: setup-kind' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
 grep -Fq -- '- name: Run Kind integration examples' "$REPO_ROOT/.github/workflows/runtime-tests.yml"
+grep -A 5 -F -- '- name: Run Kind integration examples' \
+    "$REPO_ROOT/.github/workflows/runtime-tests.yml" | grep -Fq 'KUBECTL_CONTEXT=kind-rti-test'
 grep -A 2 -F -- '- name: Run Kind NodePort gateway' \
-    "$REPO_ROOT/.github/workflows/runtime-tests.yml" | grep -Fq 'if: always()'
+    "$REPO_ROOT/.github/workflows/runtime-tests.yml" |
+    grep -Fq "if: always() && steps.setup-kind.outcome == 'success'"
+grep -A 5 -F -- '- name: Run Kind NodePort gateway' \
+    "$REPO_ROOT/.github/workflows/runtime-tests.yml" | grep -Fq 'KUBECTL_CONTEXT=kind-rti-test'
 test -f "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
 grep -Fq 'id-token: write' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
 grep -Fq 'RTI_LICENSE' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
@@ -444,9 +450,12 @@ if grep -Fq 'authorization webhook' "$REPO_ROOT/docs/aws-nlb-runtime-testing.md"
     echo "AWS NLB documentation must specify the admission policy rather than an unspecified webhook" >&2
     exit 1
 fi
-grep -Fq 'RTI_LICENSE_FILE=/path/to/rti_license.dat make test' "$REPO_ROOT/README.md"
-grep -Fq 'RTI_LICENSE_FILE=/path/to/rti_license.dat ./tests/run_external_gateway_test.sh nodeport' \
-    "$REPO_ROOT/README.md"
+grep -Fq 'RTI_LICENSE_FILE=/path/to/rti_license.dat make test-kind-runtime' "$REPO_ROOT/README.md"
+if grep -Fq 'RTI_LICENSE_FILE=/path/to/rti_license.dat ./tests/run_external_gateway_test.sh nodeport' \
+    "$REPO_ROOT/README.md"; then
+    echo "README must not provide an unpinned standalone NodePort command" >&2
+    exit 1
+fi
 
 make -n test > "$tmp_dir/make-test.txt"
 grep -Fq './tests/run_integration_tests.sh kind pod_to_pod_unicast_disc pod_to_pod_multicast_disc intra_pod_shmem' \
@@ -486,7 +495,7 @@ do
 done
 
 malicious_kind_cluster="unrelated-cluster"
-malicious_kind_context="unrelated-context"
+malicious_kind_context="prod"
 make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" test \
     > "$tmp_dir/make-malicious-test.txt"
 make -n KIND_CLUSTER="$malicious_kind_cluster" KIND_CONTEXT="$malicious_kind_context" test-kind-runtime \
@@ -514,7 +523,7 @@ for make_output in \
 do
     if grep -Fq "$malicious_kind_cluster" "$make_output" ||
         grep -Fq "$malicious_kind_context" "$make_output"; then
-        echo "Kind target honored a malicious identity override: $make_output" >&2
+        echo "Kind target honored a prod context override: $make_output" >&2
         exit 1
     fi
     if grep -F 'KUBECTL_CONTEXT=' "$make_output" |
